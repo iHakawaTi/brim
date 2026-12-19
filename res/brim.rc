@@ -1,0 +1,30 @@
+#include <winver.h>
+
+1 ICON "brim.ico"
+1 24 "brim.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Abdallah El-Hakawati"
+      VALUE "FileDescription", "Brim"
+      VALUE "FileVersion", "0.1.0"
+      VALUE "InternalName", "brim"
+      VALUE "LegalCopyright", "GPL-3.0-or-later"
+      VALUE "OriginalFilename", "Brim.exe"
+      VALUE "ProductName", "Brim"
+      VALUE "ProductVersion", "0.1.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
