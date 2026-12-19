@@ -6,6 +6,7 @@ use crate::core::config::{Config, Island, Look, Screen, Units};
 use crate::core::fmt;
 use crate::core::layout::Rect;
 use crate::core::lyrics::Lyrics;
+use crate::core::shelf::{Item, MAX_ITEMS};
 use crate::core::theme::{Palette, Rgba};
 use crate::core::timer::Countdown;
 use crate::core::weather::Weather;
@@ -14,17 +15,19 @@ use crate::win::mixer::AppVolume;
 use crate::win::sys::Stats;
 use crate::win::winrt::{Media, Radios};
 
-pub const PAGES: [(&str, char); 6] = [
+pub const PAGES: [(&str, char); 7] = [
     ("Home", '\u{E80F}'),
     ("Media", '\u{E8D6}'),
+    ("Shelf", '\u{E7B8}'),
     ("Sound", '\u{E767}'),
     ("System", '\u{E9D9}'),
     ("Tools", '\u{E90F}'),
     ("Settings", '\u{E713}'),
 ];
 pub const MEDIA: u8 = 1;
-pub const SOUND: u8 = 2;
-pub const SETTINGS: u8 = 5;
+pub const SHELF: u8 = 2;
+pub const SOUND: u8 = 3;
+pub const SETTINGS: u8 = 6;
 
 pub fn page_index(name: &str) -> u8 {
     PAGES
@@ -49,7 +52,13 @@ mod glyph {
     pub const SIGN_OUT: char = '\u{E748}';
     pub const RESTART: char = '\u{E777}';
     pub const POWER: char = '\u{E7E8}';
-    pub const SETTINGS: char = '\u{E713}';
+    pub const CAMERA: char = '\u{E722}';
+    pub const FOLDER: char = '\u{E8B7}';
+    pub const FILE: char = '\u{E8A5}';
+    pub const IMAGE: char = '\u{EB9F}';
+    pub const NOTE_TEXT: char = '\u{E70B}';
+    pub const CLOSE: char = '\u{E711}';
+    pub const SHELF: char = '\u{E7B8}';
     pub const NOTE: char = '\u{E8D6}';
     pub const EDIT: char = '\u{E70F}';
 }
@@ -82,6 +91,9 @@ pub struct View<'a> {
     /// Text being typed into the city field, if it's being edited.
     pub city_edit: Option<&'a str>,
     pub caret_on: bool,
+    pub shelf: &'a [Item],
+    /// Which shelf card just got copied, and how visible the note is.
+    pub copied: Option<(u8, f32)>,
 }
 
 pub fn draw_rail(p: &mut Painter, r: Rect, page: u8) {
@@ -115,9 +127,10 @@ pub fn draw_page(p: &mut Painter, c: Rect, page: u8, v: &View) {
     match page {
         0 => home(p, c, v),
         1 => media_page(p, c, v),
-        2 => sound(p, c, v),
-        3 => system(p, c, v),
-        4 => tools(p, c, v),
+        2 => shelf_page(p, c, v),
+        3 => sound(p, c, v),
+        4 => system(p, c, v),
+        5 => tools(p, c, v),
         _ => settings(p, c, v),
     }
 }
@@ -340,7 +353,8 @@ fn home(p: &mut Painter, c: Rect, v: &View) {
     p.fill_round(card, 22.0, p.pal.card);
     let m = v.media;
     if m.present {
-        let art = Rect::new(card.x + 14.0, card.y + 14.0, 96.0, 96.0);
+        let side = (card.h - 150.0).clamp(96.0, 140.0);
+        let art = Rect::new(card.x + 16.0, card.y + 16.0, side, side);
         cover(p, art, 16.0, v);
         p.hit(art, Hit::Cover);
         let tx = art.right() + 14.0;
@@ -370,7 +384,7 @@ fn home(p: &mut Painter, c: Rect, v: &View) {
             Rect::new(tx, art.y + 56.0, tw, 18.0),
             11.0,
             Weight::Regular,
-            p.pal.dim.with_alpha(0.8),
+            p.pal.dim,
             Align::Left,
         );
         seek_bar(
@@ -418,7 +432,7 @@ fn home(p: &mut Painter, c: Rect, v: &View) {
         &clock,
         Rect::new(col.x, col.y - 2.0, col.w, 54.0),
         46.0,
-        Weight::Bold,
+        Weight::Semibold,
         p.pal.text,
         Align::Left,
     );
@@ -687,9 +701,9 @@ fn lyrics_view(p: &mut Painter, area: Rect, v: &View) {
         };
         let r = Rect::new(area.x, y, area.w, line_h);
         let (size, weight, color) = if is_current {
-            (16.0, Weight::Bold, p.pal.text)
+            (16.0, Weight::Semibold, p.pal.text)
         } else {
-            (14.0, Weight::Semibold, p.pal.dim)
+            (14.0, Weight::Regular, p.pal.dim)
         };
         p.text(text, r, size, weight, color, Align::Left);
         if v.media.can_seek && i < u16::MAX as usize {
@@ -761,7 +775,7 @@ fn stat_card(p: &mut Painter, r: Rect, title: &str, big: &str, sub: &str) {
         big,
         Rect::new(r.x + 16.0, r.y + 30.0, r.w - 32.0, 38.0),
         28.0,
-        Weight::Bold,
+        Weight::Semibold,
         p.pal.text,
         Align::Left,
     );
@@ -876,7 +890,7 @@ fn tools(p: &mut Painter, c: Rect, v: &View) {
         (Hit::SignOut, glyph::SIGN_OUT, "Sign out"),
         (Hit::Restart, glyph::RESTART, "Restart"),
         (Hit::Shutdown, glyph::POWER, "Shut down"),
-        (Hit::Settings, glyph::SETTINGS, "Settings"),
+        (Hit::Screenshot, glyph::CAMERA, "Screenshot"),
     ];
     let grid = Rect::new(c.x, c.y, c.w, c.h - 26.0);
     let rows = grid.rows(2, 12.0);
@@ -941,7 +955,7 @@ fn tools(p: &mut Painter, c: Rect, v: &View) {
     let hint = match p.hovered {
         Some(h) if h.needs_hold() => "Hold to confirm",
         Some(Hit::Timer) => "Click adds 5 minutes, right-click pauses, middle-click clears",
-        Some(Hit::Settings) => "Opens Brim's settings",
+        Some(Hit::Screenshot) => "Opens the Windows snipping tool",
         _ => "",
     };
     p.text(
@@ -983,13 +997,19 @@ fn segments(p: &mut Painter, r: Rect, labels: &[&str], selected: usize, hit: fn(
 fn theme_swatches(p: &mut Painter, r: Rect, v: &View) {
     let accent =
         crate::core::theme::parse_hex(&v.cfg.accent).unwrap_or(Rgba::rgb(0x5E, 0xEA, 0xD4));
-    let n = Look::ALL.len() as f32;
-    let size = 28.0;
-    let gap = ((r.w - n * size) / (n - 1.0)).max(4.0);
+    // Two rows, so each dot stays easy to hit.
+    let per_row = Look::ALL.len().div_ceil(2);
+    let size = 24.0;
+    let gap = ((r.w - per_row as f32 * size) / (per_row as f32 - 1.0)).clamp(4.0, 18.0);
     for (i, look) in Look::ALL.iter().enumerate() {
         let pal = Palette::build(*look, accent, None);
-        let x = r.x + i as f32 * (size + gap);
-        let b = Rect::new(x, r.y, size, size);
+        let (row, col) = (i / per_row, i % per_row);
+        let b = Rect::new(
+            r.x + col as f32 * (size + gap),
+            r.y + row as f32 * (size + 8.0),
+            size,
+            size,
+        );
         let hit = Hit::Look(i as u8);
         let h = p.hover(hit);
         let sel = *look == v.cfg.look;
@@ -999,16 +1019,24 @@ fn theme_swatches(p: &mut Painter, r: Rect, v: &View) {
             p.circle(d.center_x(), d.center_y(), d.w / 2.0 + 3.0, p.pal.accent);
             p.circle(d.center_x(), d.center_y(), d.w / 2.0 + 1.5, p.pal.bg);
         }
-        p.circle(
-            d.center_x(),
-            d.center_y(),
-            d.w / 2.0,
-            if pal.light {
-                pal.bg.mix(Rgba::rgb(0, 0, 0), 0.06)
-            } else {
-                pal.bg.mix(pal.bg2, 0.5).mix(Rgba::rgb(255, 255, 255), 0.08)
-            },
-        );
+        let face = if pal.light {
+            pal.bg.with_alpha(1.0).mix(Rgba::rgb(0, 0, 0), 0.06)
+        } else {
+            pal.bg
+                .with_alpha(1.0)
+                .mix(pal.bg2.with_alpha(1.0), 0.5)
+                .mix(Rgba::rgb(255, 255, 255), 0.08)
+        };
+        p.circle(d.center_x(), d.center_y(), d.w / 2.0, face);
+        if pal.is_glass() {
+            // A highlight arc hints at glass.
+            p.circle(
+                d.center_x() - d.w * 0.18,
+                d.center_y() - d.w * 0.18,
+                d.w * 0.14,
+                Rgba::rgb(255, 255, 255).with_alpha(0.35),
+            );
+        }
         if *look == Look::Album {
             // Album has no fixed accent: show a little rainbow-ish trio.
             for (k, c) in [
@@ -1040,7 +1068,7 @@ fn theme_swatches(p: &mut Painter, r: Rect, v: &View) {
     cap[..1].make_ascii_uppercase();
     p.text(
         &cap,
-        Rect::new(r.x, r.y + size + 4.0, r.w, 16.0),
+        Rect::new(r.x, r.y + 2.0 * size + 12.0, r.w, 16.0),
         11.0,
         Weight::Regular,
         p.pal.dim,
@@ -1092,11 +1120,11 @@ fn settings(p: &mut Painter, c: Rect, v: &View) {
     label(p, left.y, "Theme");
     theme_swatches(
         p,
-        Rect::new(left.x + 4.0, left.y + 22.0, left.w - 8.0, 48.0),
+        Rect::new(left.x + 4.0, left.y + 22.0, left.w - 8.0, 76.0),
         v,
     );
 
-    label(p, left.y + 92.0, "Pill");
+    label(p, left.y + 112.0, "Pill");
     let island = match v.cfg.island {
         Island::Media => 0,
         Island::Always => 1,
@@ -1104,17 +1132,17 @@ fn settings(p: &mut Painter, c: Rect, v: &View) {
     };
     segments(
         p,
-        Rect::new(left.x, left.y + 110.0, left.w, 30.0),
+        Rect::new(left.x, left.y + 130.0, left.w, 30.0),
         &["While playing", "Always", "Off"],
         island,
         Hit::Island,
     );
 
-    label(p, left.y + 152.0, "Open on");
+    label(p, left.y + 172.0, "Open on");
     let screen = if v.cfg.screen == Screen::Mouse { 0 } else { 1 };
     segments(
         p,
-        Rect::new(left.x, left.y + 170.0, left.w, 30.0),
+        Rect::new(left.x, left.y + 190.0, left.w, 30.0),
         &["Screen with the mouse", "Main screen"],
         screen,
         Hit::Screen,
@@ -1139,7 +1167,7 @@ fn settings(p: &mut Painter, c: Rect, v: &View) {
     );
     p.hit(edit, Hit::EditConfig);
 
-    let rows: [(&str, Opt, bool); 6] = [
+    let rows: [(&str, Opt, bool); 7] = [
         ("24-hour clock", Opt::Clock24, v.cfg.clock_24h),
         ("Reduce motion", Opt::ReduceMotion, v.cfg.reduce_motion),
         (
@@ -1153,6 +1181,11 @@ fn settings(p: &mut Painter, c: Rect, v: &View) {
             "Fahrenheit",
             Opt::Fahrenheit,
             v.cfg.temperature_unit == Units::Fahrenheit,
+        ),
+        (
+            "Keep the shelf after restart",
+            Opt::ShelfKeep,
+            v.cfg.shelf_keep,
         ),
     ];
     let row_h = 26.0;
@@ -1286,4 +1319,118 @@ pub fn draw_pill(p: &mut Painter, r: Rect, v: &View) {
         );
     }
     p.hit(r, Hit::Pill);
+}
+
+fn shelf_glyph(item: &Item) -> char {
+    match item {
+        Item::Text(_) => glyph::NOTE_TEXT,
+        i if i.is_image() => glyph::IMAGE,
+        i if i.kind() == "Folder or file" => glyph::FOLDER,
+        _ => glyph::FILE,
+    }
+}
+
+/// Files and text you dropped on the top edge. Click a card to copy it, drag
+/// it out to drop it somewhere else.
+fn shelf_page(p: &mut Painter, c: Rect, v: &View) {
+    if v.shelf.is_empty() {
+        let mid = c.center_y();
+        p.icon(
+            glyph::SHELF,
+            Rect::new(c.x, mid - 60.0, c.w, 40.0),
+            28.0,
+            p.pal.dim,
+        );
+        p.text(
+            "Drop files or text on the top of the screen",
+            Rect::new(c.x, mid - 14.0, c.w, 24.0),
+            15.0,
+            Weight::Semibold,
+            p.pal.text,
+            Align::Center,
+        );
+        p.text(
+            "They wait here. Click one to copy it, or drag it out to drop it somewhere else.",
+            Rect::new(c.x, mid + 12.0, c.w, 20.0),
+            12.0,
+            Weight::Regular,
+            p.pal.dim,
+            Align::Center,
+        );
+        return;
+    }
+    let head = Rect::new(c.x, c.y, c.w, 24.0);
+    p.text(
+        &format!(
+            "{} of {}  ·  click to copy, drag out to use",
+            v.shelf.len(),
+            MAX_ITEMS
+        ),
+        head,
+        12.0,
+        Weight::Regular,
+        p.pal.dim,
+        Align::Left,
+    );
+    pill_button(
+        p,
+        Rect::new(head.right() - 64.0, head.y, 64.0, 24.0),
+        "Clear",
+        Hit::ShelfClear,
+        false,
+    );
+
+    let grid = Rect::new(c.x, c.y + 34.0, c.w, c.h - 34.0);
+    let rows = grid.rows(2, 10.0);
+    for (i, item) in v.shelf.iter().enumerate().take(MAX_ITEMS) {
+        let cell = rows[i / 5].columns(5, 10.0)[i % 5];
+        let hit = Hit::ShelfItem(i as u8);
+        let h = p.hover(hit).max(p.hover(Hit::ShelfRemove(i as u8)));
+        let r = p.press_inset(hit, cell);
+        p.fill_round(r, 16.0, p.pal.card.mix(p.pal.card_hi, h));
+        p.hit(cell, hit);
+        let icon = Rect::new(r.x + 14.0, r.y + 14.0, 28.0, 28.0);
+        p.icon(shelf_glyph(item), icon, 20.0, p.pal.accent);
+        p.text(
+            &item.title(),
+            Rect::new(r.x + 14.0, r.bottom() - 52.0, r.w - 28.0, 20.0),
+            12.0,
+            Weight::Semibold,
+            p.pal.text,
+            Align::Left,
+        );
+        p.text(
+            &item.kind(),
+            Rect::new(r.x + 14.0, r.bottom() - 32.0, r.w - 28.0, 18.0),
+            11.0,
+            Weight::Regular,
+            p.pal.dim,
+            Align::Left,
+        );
+        if h > 0.0 {
+            let x = Rect::new(r.right() - 30.0, r.y + 8.0, 22.0, 22.0);
+            let alpha = p.alpha;
+            p.alpha = alpha * h;
+            p.fill_round(x, 11.0, p.pal.card_hi);
+            p.icon(glyph::CLOSE, x, 9.0, p.pal.text);
+            p.alpha = alpha;
+            p.hit(x, Hit::ShelfRemove(i as u8));
+        }
+        if let Some((ci, a)) = v.copied {
+            if ci as usize == i && a > 0.0 {
+                let alpha = p.alpha;
+                p.alpha = alpha * a;
+                p.fill_round(r, 16.0, p.pal.accent.with_alpha(0.92));
+                p.text(
+                    "Copied",
+                    r,
+                    13.0,
+                    Weight::Semibold,
+                    p.pal.on_accent,
+                    Align::Center,
+                );
+                p.alpha = alpha;
+            }
+        }
+    }
 }

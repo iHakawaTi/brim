@@ -4,6 +4,7 @@ mod draw;
 mod gfx;
 mod mixer;
 mod pages;
+mod shelf;
 mod sys;
 mod tray;
 mod util;

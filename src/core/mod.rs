@@ -8,6 +8,7 @@ pub mod hotkey;
 pub mod layout;
 pub mod lyrics;
 pub mod net;
+pub mod shelf;
 pub mod stats;
 pub mod theme;
 pub mod timer;

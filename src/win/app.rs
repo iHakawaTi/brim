@@ -24,9 +24,9 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::FileSystem::{
     FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_LAST_WRITE,
 };
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::{OleInitialize, RevokeDragDrop};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject, INFINITE};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
@@ -39,6 +39,7 @@ use crate::core::config::{quote, set_key, Config, Island, Look, Screen, Units, D
 use crate::core::hotkey::Hotkey;
 use crate::core::layout::{self, Rect};
 use crate::core::lyrics::cache_key;
+use crate::core::shelf::{Item, Shelf};
 use crate::core::theme::{parse_hex, Palette, Rgba};
 use crate::core::timer::Countdown;
 use crate::core::weather::Weather;
@@ -46,6 +47,9 @@ use crate::win::draw::{self, AnimKey, Anims, Fonts, Hit, Opt, Painter};
 use crate::win::gfx::{Device, Shared, Surface};
 use crate::win::mixer::{self, AppVolume};
 use crate::win::pages::{self, View};
+use crate::win::shelf::{
+    self as shelf_ole, DropTarget, WM_APP_SHELF_DROP, WM_APP_SHELF_HOVER, WM_APP_SHELF_LEAVE,
+};
 use crate::win::sys::{self, Stats, Volume};
 use crate::win::tray;
 use crate::win::util::{data_dir, hiword, log, loword, now_ms, now_secs};
@@ -65,6 +69,7 @@ const T_RELEASE: usize = 4;
 const T_WATCH: usize = 5;
 const T_LYRIC: usize = 6;
 const T_CARET: usize = 7;
+const T_COPIED: usize = 8;
 
 const HOTKEY_ID: i32 = 1;
 const HOLD_SECS: f32 = 0.9;
@@ -132,6 +137,13 @@ struct App {
     editing: Option<String>,
     caret_on: bool,
 
+    shelf: Shelf,
+    shelf_drag: bool,
+    glass_on: bool,
+    glass_key: (i32, i32, bool),
+    copied: Option<(u8, u64)>,
+    press_pos: (f32, f32),
+
     anims: Anims,
     prev_art: Option<ID2D1Bitmap>,
     art_fade: Fade,
@@ -157,12 +169,15 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 enum After {
     Nothing,
     TrayMenu,
+    /// Drag a shelf item out; OLE runs its own loop, so outside the borrow.
+    DragOut(usize),
 }
 
 pub fn run() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // OLE (not just COM): drag and drop and the clipboard need it.
+        let _ = OleInitialize(None);
 
         // One Brim at a time: a second launch just opens the first one's panel.
         let _mutex = CreateMutexW(None, true, w!("Local\\Brim.Island"));
@@ -263,7 +278,8 @@ pub fn run() {
             volume: None,
             volume_state: None,
             shown: Shown::Hidden,
-            open: Spring::new(0.0, 360.0, 0.78),
+            // Nearly critically damped: quick, with no bounce.
+            open: Spring::new(0.0, 420.0, 0.96),
             page,
             page_fade: Fade {
                 value: 1.0,
@@ -294,6 +310,12 @@ pub fn run() {
             autostart: sys::autostart_enabled(),
             editing: None,
             caret_on: true,
+            shelf: Shelf::default(),
+            shelf_drag: false,
+            glass_on: false,
+            glass_key: (0, 0, false),
+            copied: None,
+            press_pos: (0.0, 0.0),
             anims: HashMap::new(),
             prev_art: None,
             art_fade: Fade {
@@ -306,7 +328,11 @@ pub fn run() {
         };
         APP.with(|c| *c.borrow_mut() = Some(app));
 
+        DropTarget::register(island, host);
         with_app(|a| {
+            if a.cfg.shelf_keep {
+                a.shelf = Shelf::load(&std::fs::read_to_string(shelf_path()).unwrap_or_default());
+            }
             tray::add(a.host);
             a.register_hotkey();
             a.build_strips();
@@ -362,6 +388,10 @@ fn shutdown() {
         a.worker.send(Cmd::Quit);
         a.web.send(Job::Quit);
     });
+}
+
+fn shelf_path() -> std::path::PathBuf {
+    data_dir().join("shelf.txt")
 }
 
 fn config_path() -> std::path::PathBuf {
@@ -442,6 +472,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let cmd = tray::menu(host, sys::autostart_enabled());
                 with_app(|a| a.tray_command(cmd));
             }
+            r.unwrap_or(LRESULT(0))
+        }
+        Some((r, After::DragOut(i))) => {
+            let item = with_app(|a| a.shelf.items.get(i).cloned()).flatten();
+            if let Some(item) = item {
+                shelf_ole::drag_out(&item);
+            }
+            with_app(|a| a.after_drag());
             r.unwrap_or(LRESULT(0))
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
@@ -822,6 +860,7 @@ impl App {
     fn build_strips(&mut self) {
         for (h, _) in self.strips.drain(..) {
             unsafe {
+                let _ = RevokeDragDrop(h);
                 let _ = DestroyWindow(h);
             }
         }
@@ -870,6 +909,7 @@ impl App {
                     let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 1, LWA_ALPHA);
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 }
+                DropTarget::register(hwnd, self.host);
                 self.strips.push((hwnd, m));
             }
         }
@@ -995,7 +1035,26 @@ impl App {
                 self.close_now();
                 sys::sleep();
             }
-            Hit::Settings => self.set_page(pages::SETTINGS),
+            Hit::Screenshot => {
+                self.close_now();
+                sys::screenshot();
+            }
+            Hit::ShelfItem(i) => {
+                if let Some(item) = self.shelf.items.get(i as usize).cloned() {
+                    if shelf_ole::copy(self.island, &item) {
+                        self.copied = Some((i, now_ms()));
+                        set_timer(self.host, T_COPIED, 1300);
+                    }
+                }
+            }
+            Hit::ShelfRemove(i) => {
+                self.shelf.remove(i as usize);
+                self.save_shelf();
+            }
+            Hit::ShelfClear => {
+                self.shelf.clear();
+                self.save_shelf();
+            }
             Hit::Pill => self.open_panel(false, None),
             Hit::AppMute(i) => {
                 if let Some(a) = self.apps.get_mut(i as usize) {
@@ -1098,6 +1157,49 @@ impl App {
         }
     }
 
+    fn save_shelf(&self) {
+        if self.cfg.shelf_keep {
+            if let Err(e) = std::fs::write(shelf_path(), self.shelf.save()) {
+                log(&format!("could not save the shelf: {e}"));
+            }
+        }
+    }
+
+    /// Back from dragging a shelf item out: the mouse may be anywhere now.
+    fn after_drag(&mut self) {
+        self.pressed = None;
+        self.tracking = false;
+        self.set_hovered(None);
+        if self.shown == Shown::Panel && !self.via_key {
+            set_timer(self.host, T_CLOSE, self.cfg.close_delay_ms);
+        }
+        self.invalidate();
+    }
+
+    /// Glass themes: blur what's behind the island and clip to its shape.
+    fn sync_glass(&self, shape: Option<&layout::IslandShape>) {
+        let glass = self.pal.is_glass() && self.shown != Shown::Hidden;
+        sys::set_blur(self.island, glass);
+        if !glass {
+            sys::set_island_region(self.island, None);
+            return;
+        }
+        if let Some(sh) = shape {
+            let k = self.scale;
+            let px = |v: f32| (v * k).round() as i32;
+            sys::set_island_region(
+                self.island,
+                Some((
+                    px(sh.body.x),
+                    px(sh.body.right()),
+                    px(sh.body.h),
+                    px(sh.corner),
+                    px(sh.shoulder),
+                )),
+            );
+        }
+    }
+
     // ---------- settings ----------
 
     /// Write one key to config.toml (keeping comments) and apply it now.
@@ -1147,6 +1249,15 @@ impl App {
                     &quote(if f { "celsius" } else { "fahrenheit" }),
                 );
             }
+            Opt::ShelfKeep => {
+                let keep = !self.cfg.shelf_keep;
+                self.save_setting("shelf_keep", if keep { "true" } else { "false" });
+                if keep {
+                    self.save_shelf();
+                } else {
+                    let _ = std::fs::remove_file(shelf_path());
+                }
+            }
             Opt::Autostart => {
                 sys::set_autostart(!self.autostart);
                 self.autostart = sys::autostart_enabled();
@@ -1166,6 +1277,7 @@ impl App {
                 Opt::Fahrenheit,
                 self.cfg.temperature_unit == Units::Fahrenheit,
             ),
+            (Opt::ShelfKeep, self.cfg.shelf_keep),
         ];
         for (o, on) in states {
             let key = AnimKey::Switch(o);
@@ -1391,6 +1503,14 @@ impl App {
                     self.drag_to(d, x);
                     return done;
                 }
+                // Pulling a shelf card a few pixels starts dragging it out.
+                if let Some(Hit::ShelfItem(i)) = self.pressed {
+                    let (px, py) = self.press_pos;
+                    if (x - px).abs() + (y - py).abs() > 6.0 {
+                        self.pressed = None;
+                        return (Some(LRESULT(0)), After::DragOut(i as usize));
+                    }
+                }
                 let h = self.hit_at(x, y);
                 if h != self.hovered {
                     self.set_hovered(h);
@@ -1414,6 +1534,7 @@ impl App {
                     && !self.via_key
                     && self.dragging.is_none()
                     && self.editing.is_none()
+                    && !self.shelf_drag
                 {
                     set_timer(self.host, T_CLOSE, self.cfg.close_delay_ms);
                 }
@@ -1423,6 +1544,7 @@ impl App {
                 let (x, y) = self.to_dip(lp);
                 let h = self.hit_at(x, y);
                 self.pressed = h;
+                self.press_pos = (x, y);
                 if let Some(h) = h {
                     if h.needs_hold() {
                         self.hold = Some((h, now_secs()));
@@ -1588,6 +1710,11 @@ impl App {
                         self.last_frame = now_secs();
                         self.invalidate();
                     }
+                    T_COPIED => {
+                        kill_timer(self.host, T_COPIED);
+                        self.copied = None;
+                        self.invalidate();
+                    }
                     T_CARET => {
                         self.caret_on = !self.caret_on;
                         self.invalidate();
@@ -1639,6 +1766,36 @@ impl App {
             }
             WM_APP_RADIO => {
                 self.radios = self.worker.radios.lock().map(|r| *r).unwrap_or_default();
+                self.invalidate();
+                done
+            }
+            WM_APP_SHELF_HOVER => {
+                self.shelf_drag = true;
+                kill_timer(self.host, T_CLOSE);
+                if self.shown != Shown::Panel || self.open.target < 0.5 {
+                    self.open_panel(false, None);
+                }
+                if self.shown == Shown::Panel {
+                    self.set_page(pages::SHELF);
+                }
+                done
+            }
+            WM_APP_SHELF_LEAVE => {
+                self.shelf_drag = false;
+                if self.shown == Shown::Panel && !self.tracking && !self.via_key {
+                    set_timer(self.host, T_CLOSE, self.cfg.close_delay_ms);
+                }
+                done
+            }
+            WM_APP_SHELF_DROP => {
+                self.shelf_drag = false;
+                let items: Vec<Item> = shelf_ole::take_dropped();
+                if self.shelf.add(items) > 0 {
+                    self.save_shelf();
+                }
+                if self.shown == Shown::Panel {
+                    self.set_page(pages::SHELF);
+                }
                 self.invalidate();
                 done
             }
@@ -1704,7 +1861,10 @@ impl App {
     fn tray_command(&mut self, cmd: usize) {
         match cmd {
             tray::ID_OPEN => self.open_panel(true, None),
-            tray::ID_SETTINGS => sys::open(&config_path().display().to_string()),
+            tray::ID_SETTINGS => {
+                self.open_panel(true, None);
+                self.set_page(pages::SETTINGS);
+            }
             tray::ID_LOG => sys::open(&data_dir().join("brim.log").display().to_string()),
             tray::ID_AUTOSTART => sys::set_autostart(!sys::autostart_enabled()),
             tray::ID_EXIT => unsafe { PostQuitMessage(0) },
@@ -1745,13 +1905,13 @@ impl App {
         let dt = ((t - self.last_frame) as f32).clamp(0.0, 1.0 / 20.0);
         self.last_frame = t;
         self.open.step(dt);
-        self.page_fade.step(dt, 0.22);
+        self.page_fade.step(dt, 0.3);
         self.art_fade.step(dt, 0.16);
         if self.art_fade.value >= 1.0 {
             self.prev_art = None;
         }
         for f in self.anims.values_mut() {
-            f.step(dt, 0.3);
+            f.step(dt, 0.35);
         }
         // Forget hover fades that have gone back to zero.
         self.anims
@@ -1836,6 +1996,19 @@ impl App {
             pill_visible,
         );
         let flashing = now < self.flash_until;
+        if self.pal.is_glass() || self.glass_on {
+            // Only when the outline changed: a region update is a small GDI call.
+            let key = (
+                shape.body.w.round() as i32,
+                shape.body.h.round() as i32,
+                self.pal.is_glass(),
+            );
+            if key != self.glass_key {
+                self.glass_key = key;
+                self.sync_glass(Some(&shape));
+                self.glass_on = self.pal.is_glass();
+            }
+        }
 
         let ok = unsafe {
             dc.BeginDraw();
@@ -1883,6 +2056,8 @@ impl App {
                         autostart: self.autostart,
                         city_edit: self.editing.as_deref(),
                         caret_on: self.caret_on,
+                        shelf: &self.shelf.items,
+                        copied: self.copied.map(|(i, _)| (i, 1.0)),
                     };
                     let mut p = Painter {
                         dc: &dc,
@@ -1922,7 +2097,7 @@ impl App {
                         );
                         let lay =
                             layout::panel_layout(ww, self.cfg.panel_width, self.cfg.panel_height);
-                        let shift = (1.0 - self.open.value.min(1.0)) * -12.0;
+                        let shift = (1.0 - self.open.value.min(1.0)) * -6.0;
                         let rail = Rect {
                             y: lay.rail.y + shift,
                             ..lay.rail
@@ -1930,7 +2105,7 @@ impl App {
                         pages::draw_rail(&mut p, rail, self.page);
                         p.alpha = shape.content_alpha * self.page_fade.value;
                         // New pages slide in from the side they come from.
-                        let slide = (1.0 - self.page_fade.value) * 18.0 * self.page_dir;
+                        let slide = (1.0 - self.page_fade.value) * 8.0 * self.page_dir;
                         let content = Rect {
                             x: lay.content.x + slide,
                             y: lay.content.y + shift,

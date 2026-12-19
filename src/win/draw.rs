@@ -23,6 +23,7 @@ pub enum Opt {
     Autostart,
     Lyrics,
     Fahrenheit,
+    ShelfKeep,
 }
 
 /// Things that can be clicked. Recorded with their rectangle each frame.
@@ -45,7 +46,7 @@ pub enum Hit {
     SignOut,
     Restart,
     Shutdown,
-    Settings,
+    Screenshot,
     Pill,
     AppVolume(u8),
     AppMute(u8),
@@ -57,6 +58,9 @@ pub enum Hit {
     Opt(Opt),
     City,
     EditConfig,
+    ShelfItem(u8),
+    ShelfRemove(u8),
+    ShelfClear,
 }
 
 impl Hit {
@@ -213,7 +217,7 @@ impl<'a> Painter<'a> {
     /// Pressed buttons sink a little.
     pub fn press_inset(&self, h: Hit, r: Rect) -> Rect {
         if self.pressed == Some(h) && self.hovered == Some(h) {
-            r.inset((r.h * 0.05).min(2.0))
+            r.inset((r.h * 0.03).min(1.0))
         } else {
             r
         }

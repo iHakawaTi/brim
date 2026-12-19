@@ -98,7 +98,8 @@ pub fn island_shape(
     };
     // Width leads, height follows: the island stretches sideways first, then
     // drops. Feels like it pours out of the edge instead of zooming.
-    let pw = smooth(0.0, 0.7, p.min(1.0)) + (p - 1.0).max(0.0) * 0.5;
+    // Width leads height only slightly: a calm grow, not a stretch.
+    let pw = smooth(0.0, 0.85, p.min(1.0)) + (p - 1.0).max(0.0) * 0.3;
     let ph = p;
     let w = lerp(w0, panel_w, pw).max(0.0);
     let h = lerp(h0, panel_h, ph).max(0.0);
@@ -109,7 +110,7 @@ pub fn island_shape(
         body: Rect::new((window_w - w) / 2.0, 0.0, w, h),
         corner,
         shoulder,
-        content_alpha: smooth(0.55, 0.95, p),
+        content_alpha: smooth(0.45, 0.9, p),
         pill_alpha: if pill_visible {
             1.0 - smooth(0.0, 0.25, p)
         } else {
@@ -203,6 +204,14 @@ mod tests {
         let s = island_shape(1.08, 748.0, 720.0, 280.0, 28.0, true);
         assert!(s.body.h > 280.0 && s.body.h < 310.0);
         assert!(s.body.w.is_finite());
+    }
+
+    #[test]
+    fn default_size_layout() {
+        let (ww, wh) = open_window_size(900.0, 340.0);
+        let l = panel_layout(ww, 900.0, 340.0);
+        assert!(l.content.w > 780.0 && l.content.h > 300.0);
+        assert!(l.content.bottom() <= wh);
     }
 
     #[test]

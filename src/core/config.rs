@@ -37,17 +37,35 @@ pub enum Look {
     Mono,
     /// A still teal-to-violet gradient.
     Aurora,
+    /// Cool grey-blue.
+    Slate,
+    /// Warm light sand.
+    Sand,
+    /// Deep sea blue.
+    Ocean,
+    /// Soft dark rose.
+    Rose,
+    /// Light frosted glass: the desktop shows through, blurred.
+    Frost,
+    /// Dark frosted glass.
+    Smoke,
 }
 
 impl Look {
-    pub const ALL: [Look; 7] = [
+    pub const ALL: [Look; 13] = [
         Look::Album,
         Look::Ink,
-        Look::Paper,
-        Look::Dusk,
+        Look::Slate,
+        Look::Ocean,
         Look::Forest,
+        Look::Dusk,
+        Look::Rose,
         Look::Mono,
         Look::Aurora,
+        Look::Smoke,
+        Look::Frost,
+        Look::Paper,
+        Look::Sand,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -58,6 +76,12 @@ impl Look {
             Look::Forest => "forest",
             Look::Mono => "mono",
             Look::Aurora => "aurora",
+            Look::Slate => "slate",
+            Look::Sand => "sand",
+            Look::Ocean => "ocean",
+            Look::Rose => "rose",
+            Look::Frost => "frost",
+            Look::Smoke => "smoke",
         }
     }
 }
@@ -100,13 +124,14 @@ pub struct Config {
     pub lyrics: bool,
     pub weather_city: String,
     pub temperature_unit: Units,
+    pub shelf_keep: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            panel_width: 720.0,
-            panel_height: 280.0,
+            panel_width: 900.0,
+            panel_height: 340.0,
             corner_radius: 28.0,
             hover_width: 220.0,
             hover_delay_ms: 90,
@@ -114,7 +139,7 @@ impl Default for Config {
             hotkey: "Win+Alt+B".into(),
             island: Island::Media,
             look: Look::Album,
-            accent: "#5EEAD4".into(),
+            accent: "#8BD3C7".into(),
             screen: Screen::Mouse,
             reduce_motion: false,
             hide_on_fullscreen: true,
@@ -124,6 +149,7 @@ impl Default for Config {
             lyrics: false,
             weather_city: String::new(),
             temperature_unit: Units::Celsius,
+            shelf_keep: false,
         }
     }
 }
@@ -179,8 +205,8 @@ pub const DEFAULT_FILE: &str = r##"# Brim settings. Save this file and Brim pick
 # Delete a line to go back to its default.
 
 # Size of the open panel, in pixels at 100% display scaling.
-panel_width = 720
-panel_height = 280
+panel_width = 900
+panel_height = 340
 corner_radius = 28
 
 # The strip at the top edge that opens the panel when the mouse rests on it.
@@ -194,10 +220,12 @@ hotkey = "Win+Alt+B"
 # The small pill at the top: "media" (while something plays), "always", or "off".
 island = "media"
 
-# Theme: "album" (ink, tinted by the cover of what's playing), "ink", "paper",
-# "dusk", "forest", "mono" or "aurora".
+# Theme: "album" (tinted by the cover of what's playing), "ink", "slate", "ocean",
+# "forest", "dusk", "rose", "mono", "aurora", "smoke" and "frost" (frosted glass),
+# "paper" or "sand" (light).
 look = "album"
-accent = "#5EEAD4"
+# Accent color for the album and ink themes.
+accent = "#8BD3C7"
 
 # "mouse" opens on the screen the mouse is on, "primary" keeps it on the main one.
 screen = "mouse"
@@ -210,7 +238,7 @@ release_gpu_after_sec = 6
 
 clock_24h = false
 
-# Page the panel opens on: "home", "media", "sound", "system", "tools" or "settings".
+# Page the panel opens on: "home", "media", "shelf", "sound", "system", "tools" or "settings".
 start_page = "home"
 
 # Optional web lookups. Both are off until you turn them on.
@@ -219,6 +247,9 @@ lyrics = false
 # Weather comes from open-meteo.com (sends the city you type). Empty means off.
 weather_city = ""
 temperature_unit = "celsius"
+
+# Keep what's on the shelf when Brim restarts (only the paths and text are saved).
+shelf_keep = false
 "##;
 
 /// Set one `key = value` line in the config text, keeping every other line
@@ -286,7 +317,7 @@ mod tests {
         let (cfg, _) = Config::from_toml("island = \"always\"\nclock_24h = true\n");
         assert_eq!(cfg.island, Island::Always);
         assert!(cfg.clock_24h);
-        assert_eq!(cfg.panel_width, 720.0);
+        assert_eq!(cfg.panel_width, 900.0);
     }
 
     #[test]
@@ -346,7 +377,7 @@ mod tests {
         );
         assert_eq!(cfg.panel_width, 560.0);
         assert_eq!(cfg.close_delay_ms, 100);
-        assert_eq!(cfg.accent, "#5EEAD4");
+        assert_eq!(cfg.accent, "#8BD3C7");
         assert_eq!(cfg.hotkey, "Win+Alt+B");
         assert_eq!(problems.len(), 1);
     }
