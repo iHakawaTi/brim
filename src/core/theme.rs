@@ -97,7 +97,7 @@ struct Base {
     dim: Rgba,
     accent: Rgba,
     light: bool,
-    /// Background opacity; below 1.0 the desktop shows through (blurred).
+    /// Background opacity; below 1.0 the desktop shows through.
     opacity: f32,
 }
 
@@ -168,7 +168,7 @@ fn base(look: Look, accent: Rgba) -> Base {
             )
         },
         Look::Smoke => Base {
-            opacity: 0.80,
+            opacity: 0.86,
             ..dark(
                 Rgba::rgb(0x16, 0x19, 0x1F),
                 Rgba::rgb(0xA7, 0xAE, 0xBA),
@@ -176,7 +176,7 @@ fn base(look: Look, accent: Rgba) -> Base {
             )
         },
         Look::Frost => Base {
-            opacity: 0.80,
+            opacity: 0.86,
             ..light(
                 Rgba::rgb(0xF6, 0xF7, 0xF9),
                 Rgba::rgb(0x14, 0x18, 0x20),
@@ -246,7 +246,7 @@ impl Palette {
         let mid = b.bg.mix(b.bg2, 0.5);
         let glass = b.opacity < 1.0;
         let (card, card_hi) = if glass {
-            // Translucent cards over the frosted background.
+            // Translucent cards over the see-through background.
             (
                 toward.with_alpha(if b.light { 0.05 } else { 0.07 }),
                 toward.with_alpha(if b.light { 0.10 } else { 0.13 }),

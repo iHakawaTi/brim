@@ -24,7 +24,7 @@ Brim is a ground-up Rust rewrite inspired by [Astraeus](https://github.com/Iceti
 - **System.** CPU with a one-minute sparkline, memory, free space on C:, uptime and battery.
 - **Tools.** Lock, sleep, sign out, restart, shut down (the last three need a press-and-hold), keep-awake, a timer and a screenshot shortcut.
 - **Settings page.** Pick the theme, the pill, which screen it opens on, and switch the clock, motion, fullscreen hiding, start with Windows, lyrics and units, all inside the panel. Changes are written to `config.toml` with its comments kept.
-- **Themes.** Thirteen of Brim's own, with muted accents and quiet cards: Album (tinted by the cover), Ink, Slate, Ocean, Forest, Dusk, Rose, Mono (true black), Aurora (a still gradient), Smoke and Frost (frosted glass: the desktop shows through, blurred), Paper and Sand (light).
+- **Themes.** Thirteen of Brim's own, with muted accents and quiet cards: Album (tinted by the cover), Ink, Slate, Ocean, Forest, Dusk, Rose, Mono (true black), Aurora (a still gradient), Smoke and Frost (glass: the desktop shows through the panel, with smooth edges), Paper and Sand (light).
 - **Keyboard.** Win+Alt+B opens it; arrows or 1 to 7 switch pages, Space plays or pauses, Esc closes.
 - **Multi-monitor.** Opens on the screen the mouse is on, at that screen's scale.
 - **Tray icon** with Settings, Start with Windows, Open log and Exit.

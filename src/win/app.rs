@@ -139,8 +139,6 @@ struct App {
 
     shelf: Shelf,
     shelf_drag: bool,
-    glass_on: bool,
-    glass_key: (i32, i32, bool),
     copied: Option<(u8, u64)>,
     press_pos: (f32, f32),
 
@@ -312,8 +310,6 @@ pub fn run() {
             caret_on: true,
             shelf: Shelf::default(),
             shelf_drag: false,
-            glass_on: false,
-            glass_key: (0, 0, false),
             copied: None,
             press_pos: (0.0, 0.0),
             anims: HashMap::new(),
@@ -387,7 +383,24 @@ fn shutdown() {
         }
         a.worker.send(Cmd::Quit);
         a.web.send(Job::Quit);
+        for (h, _) in &a.strips {
+            unsafe {
+                let _ = RevokeDragDrop(*h);
+            }
+        }
+        unsafe {
+            let _ = RevokeDragDrop(a.island);
+        }
     });
+    // Everything worth keeping is already on disk (settings and the shelf are
+    // written as they change). End the process right here so a worker that is
+    // still waiting on a media app or the network can't keep Brim alive.
+    unsafe {
+        let _ = windows::Win32::System::Threading::TerminateProcess(
+            windows::Win32::System::Threading::GetCurrentProcess(),
+            0,
+        );
+    }
 }
 
 fn shelf_path() -> std::path::PathBuf {
@@ -1174,30 +1187,6 @@ impl App {
             set_timer(self.host, T_CLOSE, self.cfg.close_delay_ms);
         }
         self.invalidate();
-    }
-
-    /// Glass themes: blur what's behind the island and clip to its shape.
-    fn sync_glass(&self, shape: Option<&layout::IslandShape>) {
-        let glass = self.pal.is_glass() && self.shown != Shown::Hidden;
-        sys::set_blur(self.island, glass);
-        if !glass {
-            sys::set_island_region(self.island, None);
-            return;
-        }
-        if let Some(sh) = shape {
-            let k = self.scale;
-            let px = |v: f32| (v * k).round() as i32;
-            sys::set_island_region(
-                self.island,
-                Some((
-                    px(sh.body.x),
-                    px(sh.body.right()),
-                    px(sh.body.h),
-                    px(sh.corner),
-                    px(sh.shoulder),
-                )),
-            );
-        }
     }
 
     // ---------- settings ----------
@@ -1996,19 +1985,6 @@ impl App {
             pill_visible,
         );
         let flashing = now < self.flash_until;
-        if self.pal.is_glass() || self.glass_on {
-            // Only when the outline changed: a region update is a small GDI call.
-            let key = (
-                shape.body.w.round() as i32,
-                shape.body.h.round() as i32,
-                self.pal.is_glass(),
-            );
-            if key != self.glass_key {
-                self.glass_key = key;
-                self.sync_glass(Some(&shape));
-                self.glass_on = self.pal.is_glass();
-            }
-        }
 
         let ok = unsafe {
             dc.BeginDraw();

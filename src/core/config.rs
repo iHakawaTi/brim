@@ -45,9 +45,9 @@ pub enum Look {
     Ocean,
     /// Soft dark rose.
     Rose,
-    /// Light frosted glass: the desktop shows through, blurred.
+    /// Light glass: the desktop shows through, softly.
     Frost,
-    /// Dark frosted glass.
+    /// Dark glass: the desktop shows through, softly.
     Smoke,
 }
 
@@ -221,7 +221,7 @@ hotkey = "Win+Alt+B"
 island = "media"
 
 # Theme: "album" (tinted by the cover of what's playing), "ink", "slate", "ocean",
-# "forest", "dusk", "rose", "mono", "aurora", "smoke" and "frost" (frosted glass),
+# "forest", "dusk", "rose", "mono", "aurora", "smoke" and "frost" (see-through glass),
 # "paper" or "sand" (light).
 look = "album"
 # Accent color for the album and ink themes.
