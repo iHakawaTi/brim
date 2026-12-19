@@ -668,7 +668,7 @@ fn lyrics_view(p: &mut Painter, area: Rect, v: &View) {
     let first = (scroll - 5.0).floor().max(0.0) as usize;
     let last = ((scroll + 6.0).ceil() as usize).min(l.lines.len());
     let alpha = p.alpha;
-    for i in first..last {
+    for (i, line) in l.lines.iter().enumerate().take(last).skip(first) {
         let offset = i as f32 - scroll;
         let y = center_y + offset * line_h;
         if y < area.y - line_h || y > area.bottom() {
@@ -680,10 +680,10 @@ fn lyrics_view(p: &mut Painter, area: Rect, v: &View) {
         let edge = ((y - area.y) / 30.0).clamp(0.0, 1.0)
             * ((area.bottom() - y - line_h) / 30.0 + 1.0).clamp(0.0, 1.0);
         p.alpha = alpha * edge * (1.0 - (dist * 0.22).min(0.75));
-        let text = if l.lines[i].text.is_empty() {
+        let text = if line.text.is_empty() {
             "♪"
         } else {
-            l.lines[i].text.as_str()
+            line.text.as_str()
         };
         let r = Rect::new(area.x, y, area.w, line_h);
         let (size, weight, color) = if is_current {
