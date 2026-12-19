@@ -101,22 +101,23 @@ struct Base {
     opacity: f32,
 }
 
-/// Brim's themes. Muted accents and low-contrast cards keep them calm; text
-/// contrast is still checked by the tests below.
+/// Brim's themes. Each has a quiet vertical gradient (a touch lighter at the
+/// top), restrained accents, and translucent cards so layers read as depth
+/// rather than as flat blocks. Text contrast is checked by the tests below.
 fn base(look: Look, accent: Rgba) -> Base {
-    let white = Rgba::rgb(0xE9, 0xEC, 0xF1);
-    let dark = |bg: Rgba, dim: Rgba, accent: Rgba| Base {
-        bg,
-        bg2: bg,
+    let white = Rgba::rgb(0xEC, 0xEE, 0xF2);
+    let dark = |top: Rgba, bottom: Rgba, dim: Rgba, accent: Rgba| Base {
+        bg: top,
+        bg2: bottom,
         text: white,
         dim,
         accent,
         light: false,
         opacity: 1.0,
     };
-    let light = |bg: Rgba, text: Rgba, dim: Rgba, accent: Rgba| Base {
-        bg,
-        bg2: bg,
+    let light = |top: Rgba, bottom: Rgba, text: Rgba, dim: Rgba, accent: Rgba| Base {
+        bg: top,
+        bg2: bottom,
         text,
         dim,
         accent,
@@ -124,77 +125,93 @@ fn base(look: Look, accent: Rgba) -> Base {
         opacity: 1.0,
     };
     match look {
-        Look::Album | Look::Ink => dark(
-            Rgba::rgb(0x14, 0x17, 0x1D),
-            Rgba::rgb(0x8E, 0x96, 0xA4),
-            accent,
+        Look::Album | Look::Graphite => {
+            let accent = if look == Look::Graphite {
+                Rgba::rgb(0xD9, 0xC4, 0xA3)
+            } else {
+                accent
+            };
+            dark(
+                Rgba::rgb(0x1A, 0x1B, 0x1F),
+                Rgba::rgb(0x0F, 0x10, 0x13),
+                Rgba::rgb(0x93, 0x96, 0x9E),
+                accent,
+            )
+        }
+        Look::Midnight => dark(
+            Rgba::rgb(0x14, 0x1B, 0x2E),
+            Rgba::rgb(0x0A, 0x0E, 0x1A),
+            Rgba::rgb(0x8E, 0x99, 0xB0),
+            Rgba::rgb(0x9F, 0xC6, 0xFF),
+        ),
+        Look::Obsidian => dark(
+            Rgba::rgb(0x0A, 0x0A, 0x0B),
+            Rgba::rgb(0, 0, 0),
+            Rgba::rgb(0x8E, 0x8E, 0x92),
+            Rgba::rgb(0xF2, 0xF2, 0xF2),
+        ),
+        Look::Emerald => dark(
+            Rgba::rgb(0x12, 0x22, 0x1C),
+            Rgba::rgb(0x09, 0x13, 0x10),
+            Rgba::rgb(0x8A, 0xA2, 0x98),
+            Rgba::rgb(0x86, 0xDB, 0xB8),
+        ),
+        Look::Plum => dark(
+            Rgba::rgb(0x21, 0x18, 0x2D),
+            Rgba::rgb(0x13, 0x0E, 0x1B),
+            Rgba::rgb(0xA0, 0x96, 0xB0),
+            Rgba::rgb(0xCC, 0xB0, 0xF4),
+        ),
+        Look::Rosewood => dark(
+            Rgba::rgb(0x25, 0x19, 0x1C),
+            Rgba::rgb(0x16, 0x0F, 0x11),
+            Rgba::rgb(0xA9, 0x98, 0x9C),
+            Rgba::rgb(0xF2, 0xBC, 0xA9),
         ),
         Look::Slate => dark(
-            Rgba::rgb(0x1D, 0x22, 0x29),
-            Rgba::rgb(0x95, 0x9F, 0xAD),
-            Rgba::rgb(0xA3, 0xB8, 0xD4),
+            Rgba::rgb(0x21, 0x27, 0x30),
+            Rgba::rgb(0x14, 0x18, 0x1E),
+            Rgba::rgb(0x98, 0xA2, 0xB0),
+            Rgba::rgb(0xAE, 0xC3, 0xDE),
         ),
-        Look::Ocean => dark(
-            Rgba::rgb(0x10, 0x1B, 0x26),
-            Rgba::rgb(0x8A, 0x9C, 0xAE),
-            Rgba::rgb(0x86, 0xBC, 0xDC),
+        Look::Aurora => dark(
+            Rgba::rgb(0x0E, 0x24, 0x2A),
+            Rgba::rgb(0x1D, 0x16, 0x31),
+            Rgba::rgb(0x9A, 0xA8, 0xB9),
+            Rgba::rgb(0x9F, 0xE6, 0xD8),
         ),
-        Look::Forest => dark(
-            Rgba::rgb(0x15, 0x1D, 0x19),
-            Rgba::rgb(0x91, 0xA3, 0x98),
-            Rgba::rgb(0xAC, 0xCB, 0x8F),
-        ),
-        Look::Dusk => dark(
-            Rgba::rgb(0x1F, 0x19, 0x27),
-            Rgba::rgb(0xA1, 0x96, 0xAD),
-            Rgba::rgb(0xE3, 0xA7, 0xA2),
-        ),
-        Look::Rose => dark(
-            Rgba::rgb(0x23, 0x1B, 0x1F),
-            Rgba::rgb(0xA8, 0x98, 0x9F),
-            Rgba::rgb(0xE6, 0xB4, 0xC4),
-        ),
-        Look::Mono => dark(
-            Rgba::rgb(0, 0, 0),
-            Rgba::rgb(0x8C, 0x8C, 0x8C),
-            Rgba::rgb(0xE4, 0xE4, 0xE4),
-        ),
-        Look::Aurora => Base {
-            bg2: Rgba::rgb(0x1F, 0x19, 0x31),
-            ..dark(
-                Rgba::rgb(0x0F, 0x21, 0x27),
-                Rgba::rgb(0x9A, 0xA6, 0xB8),
-                Rgba::rgb(0x9D, 0xE2, 0xD6),
-            )
-        },
         Look::Smoke => Base {
             opacity: 0.86,
             ..dark(
-                Rgba::rgb(0x16, 0x19, 0x1F),
-                Rgba::rgb(0xA7, 0xAE, 0xBA),
-                Rgba::rgb(0x9F, 0xD6, 0xCC),
+                Rgba::rgb(0x1C, 0x1E, 0x23),
+                Rgba::rgb(0x12, 0x14, 0x18),
+                Rgba::rgb(0xA7, 0xAC, 0xB6),
+                Rgba::rgb(0xB8, 0xD8, 0xF0),
             )
         },
         Look::Frost => Base {
             opacity: 0.86,
             ..light(
-                Rgba::rgb(0xF6, 0xF7, 0xF9),
-                Rgba::rgb(0x14, 0x18, 0x20),
-                Rgba::rgb(0x4A, 0x52, 0x60),
-                Rgba::rgb(0x2F, 0x6F, 0x8F),
+                Rgba::rgb(0xFA, 0xFB, 0xFC),
+                Rgba::rgb(0xEE, 0xF0, 0xF4),
+                Rgba::rgb(0x15, 0x18, 0x1E),
+                Rgba::rgb(0x4B, 0x52, 0x5E),
+                Rgba::rgb(0x2C, 0x5D, 0x8A),
             )
         },
-        Look::Paper => light(
-            Rgba::rgb(0xF3, 0xF2, 0xEF),
-            Rgba::rgb(0x1A, 0x1D, 0x24),
-            Rgba::rgb(0x5A, 0x60, 0x6B),
-            Rgba::rgb(0x2E, 0x77, 0x6F),
+        Look::Porcelain => light(
+            Rgba::rgb(0xFB, 0xFB, 0xF9),
+            Rgba::rgb(0xEE, 0xEE, 0xEA),
+            Rgba::rgb(0x18, 0x1A, 0x1F),
+            Rgba::rgb(0x5C, 0x60, 0x68),
+            Rgba::rgb(0x1E, 0x6B, 0x64),
         ),
         Look::Sand => light(
-            Rgba::rgb(0xEF, 0xE8, 0xDC),
-            Rgba::rgb(0x2A, 0x25, 0x1F),
-            Rgba::rgb(0x6B, 0x60, 0x53),
-            Rgba::rgb(0x9C, 0x60, 0x37),
+            Rgba::rgb(0xF6, 0xF0, 0xE6),
+            Rgba::rgb(0xEA, 0xE1, 0xD2),
+            Rgba::rgb(0x2A, 0x24, 0x1D),
+            Rgba::rgb(0x6A, 0x5E, 0x50),
+            Rgba::rgb(0x8A, 0x57, 0x30),
         ),
     }
 }
@@ -243,21 +260,16 @@ impl Palette {
         } else {
             Rgba::rgb(255, 255, 255)
         };
-        let mid = b.bg.mix(b.bg2, 0.5);
         let glass = b.opacity < 1.0;
-        let (card, card_hi) = if glass {
-            // Translucent cards over the see-through background.
+        // Translucent cards on every theme: they pick up the gradient behind
+        // them, which reads as layered rather than pasted on.
+        let (card, card_hi) = if b.light {
             (
-                toward.with_alpha(if b.light { 0.05 } else { 0.07 }),
-                toward.with_alpha(if b.light { 0.10 } else { 0.13 }),
-            )
-        } else if b.light {
-            (
-                mid.mix(Rgba::rgb(255, 255, 255), 0.55),
-                mid.mix(toward, 0.06),
+                Rgba::rgb(255, 255, 255).with_alpha(if glass { 0.45 } else { 0.62 }),
+                toward.with_alpha(0.06),
             )
         } else {
-            (mid.mix(toward, 0.05), mid.mix(toward, 0.10))
+            (toward.with_alpha(0.045), toward.with_alpha(0.09))
         };
         let behind = if b.light {
             Rgba::rgb(0, 0, 0)
@@ -287,7 +299,8 @@ impl Palette {
             }
             dim = dim.mix(b.text, 0.15);
         }
-        let outline = toward.with_alpha(if b.light { 0.08 } else { 0.06 });
+        // Hairlines: just enough to define edges.
+        let outline = toward.with_alpha(0.07);
         let on_accent = if contrast(b.accent, Rgba::rgb(0, 0, 0))
             >= contrast(b.accent, Rgba::rgb(255, 255, 255))
         {
@@ -401,8 +414,8 @@ mod tests {
         let red = Palette::build(Look::Album, accent, Some(Rgba::rgb(200, 30, 40)));
         assert_ne!(red.accent, accent);
         assert!(contrast(red.accent, red.bg) >= 4.5);
-        let dark = Palette::build(Look::Ink, accent, Some(Rgba::rgb(200, 30, 40)));
-        assert_eq!(dark.accent, accent);
+        let dark = Palette::build(Look::Graphite, accent, Some(Rgba::rgb(200, 30, 40)));
+        assert_ne!(dark.accent, red.accent, "only Album follows the cover");
     }
 
     #[test]
@@ -417,11 +430,14 @@ mod tests {
                 assert_ne!(all[i], all[j]);
             }
         }
-        assert!(Palette::build(Look::Paper, accent, None).light);
+        assert!(Palette::build(Look::Porcelain, accent, None).light);
         assert!(Palette::build(Look::Frost, accent, None).is_glass());
         assert!(Palette::build(Look::Smoke, accent, None).is_glass());
-        assert!(!Palette::build(Look::Ink, accent, None).is_glass());
-        let aurora = Palette::build(Look::Aurora, accent, None);
-        assert_ne!(aurora.bg, aurora.bg2);
+        assert!(!Palette::build(Look::Graphite, accent, None).is_glass());
+        // Every theme has its gentle top-to-bottom gradient.
+        for l in Look::ALL {
+            let p = Palette::build(l, accent, None);
+            assert_ne!(p.bg, p.bg2, "{l:?}");
+        }
     }
 }

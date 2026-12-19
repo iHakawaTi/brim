@@ -24,7 +24,8 @@ Brim is a ground-up Rust rewrite inspired by [Astraeus](https://github.com/Iceti
 - **System.** CPU with a one-minute sparkline, memory, free space on C:, uptime and battery.
 - **Tools.** Lock, sleep, sign out, restart, shut down (the last three need a press-and-hold), keep-awake, a timer and a screenshot shortcut.
 - **Settings page.** Pick the theme, the pill, which screen it opens on, and switch the clock, motion, fullscreen hiding, start with Windows, lyrics and units, all inside the panel. Changes are written to `config.toml` with its comments kept.
-- **Themes.** Thirteen of Brim's own, with muted accents and quiet cards: Album (tinted by the cover), Ink, Slate, Ocean, Forest, Dusk, Rose, Mono (true black), Aurora (a still gradient), Smoke and Frost (glass: the desktop shows through the panel, with smooth edges), Paper and Sand (light).
+- **Themes.** Thirteen of Brim's own, designed to feel calm: a quiet top-to-bottom gradient, translucent cards with hairline edges, light-weight numerals and accents used as soft tints rather than solid blocks. Album (follows the cover), Graphite, Midnight, Obsidian (true black), Emerald, Plum, Rosewood, Slate, Aurora, Smoke and Frost (see-through glass), Porcelain and Sand (light). Names from earlier versions still work in the config.
+- **Hover tips.** Rest the mouse on any button for a moment and a short tip says what it does.
 - **Keyboard.** Win+Alt+B opens it; arrows or 1 to 7 switch pages, Space plays or pauses, Esc closes.
 - **Multi-monitor.** Opens on the screen the mouse is on, at that screen's scale.
 - **Tray icon** with Settings, Start with Windows, Open log and Exit.
@@ -72,7 +73,7 @@ Brim writes `%APPDATA%\Brim\config.toml` the first time it runs, with a comment 
 | `hover_width`, `hover_delay_ms`, `close_delay_ms` | 220, 90, 380 | The hover strip at the top edge, and how long to wait |
 | `hotkey` | `Win+Alt+B` | Shortcut, like `Ctrl+Shift+Space`, or `off` |
 | `island` | `media` | Pill: `media`, `always` or `off` |
-| `look`, `accent` | `album`, `#8BD3C7` | `album`, `ink`, `slate`, `ocean`, `forest`, `dusk`, `rose`, `mono`, `aurora`, `smoke`, `frost`, `paper` or `sand`, and the accent used by Album and Ink |
+| `look`, `accent` | `album`, `#8BD3C7` | `album`, `graphite`, `midnight`, `obsidian`, `emerald`, `plum`, `rosewood`, `slate`, `aurora`, `smoke`, `frost`, `porcelain` or `sand`, and the accent Album uses when nothing is playing |
 | `screen` | `mouse` | `mouse` or `primary` |
 | `reduce_motion` | `false` | Skip animations |
 | `hide_on_fullscreen` | `true` | Stay away during fullscreen apps |

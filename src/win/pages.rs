@@ -108,12 +108,13 @@ pub fn draw_rail(p: &mut Painter, r: Rect, page: u8) {
         let active = i as u8 == page;
         let h = p.hover(hit);
         if active {
-            p.fill_round(b, 12.0, p.pal.accent);
+            // A soft tint of the accent, not a solid block.
+            p.fill_round(b, 12.0, p.pal.accent.with_alpha(0.16));
         } else if h > 0.0 {
             p.fill_round(b, 12.0, p.pal.card_hi.with_alpha(h));
         }
         let c = if active {
-            p.pal.on_accent
+            p.pal.accent
         } else {
             p.pal.dim.mix(p.pal.text, h)
         };
@@ -324,16 +325,16 @@ fn volume_row(p: &mut Painter, r: Rect, v: &View) {
 fn toggle(p: &mut Painter, b: Rect, glyph: char, hit: Hit, state: Option<bool>) {
     let on = state == Some(true);
     let h = p.hover(hit);
-    let bg = if on {
-        p.pal.accent.mix(p.pal.text, 0.12 * h)
-    } else {
-        p.pal.card.mix(p.pal.card_hi, h)
-    };
     let b2 = p.press_inset(hit, b);
-    p.fill_round(b2, 16.0, bg);
+    if on {
+        p.fill_round(b2, 16.0, p.pal.accent.with_alpha(0.20 + 0.08 * h));
+        p.stroke_round(b2, 16.0, p.pal.accent.with_alpha(0.35), 1.0);
+    } else {
+        p.card(b2, 16.0, h);
+    }
     let fg = match state {
         None => p.pal.dim.with_alpha(0.5),
-        Some(true) => p.pal.on_accent,
+        Some(true) => p.pal.accent,
         Some(false) => p.pal.text,
     };
     p.icon(glyph, b2, 18.0, fg);
@@ -350,7 +351,7 @@ fn home(p: &mut Painter, c: Rect, v: &View) {
 
     // Now playing.
     let card = cols[0];
-    p.fill_round(card, 22.0, p.pal.card);
+    p.card(card, 22.0, 0.0);
     let m = v.media;
     if m.present {
         let side = (card.h - 150.0).clamp(96.0, 140.0);
@@ -428,49 +429,64 @@ fn home(p: &mut Painter, c: Rect, v: &View) {
     let col = cols[1];
     let (wd, mo, day, hour, minute) = v.local;
     let clock = fmt::clock(hour, minute, v.cfg.clock_24h);
+    // Measure the clock so the weather always starts after it.
+    let clock_size = 48.0;
+    let clock_w = p.measure(&clock, clock_size, Weight::Light);
     p.text(
         &clock,
-        Rect::new(col.x, col.y - 2.0, col.w, 54.0),
-        46.0,
-        Weight::Semibold,
+        Rect::new(col.x, col.y - 4.0, clock_w + 4.0, 58.0),
+        clock_size,
+        Weight::Light,
         p.pal.text,
         Align::Left,
     );
+    let mut used = col.x + clock_w;
     if !v.cfg.clock_24h {
-        let approx_w = clock.chars().count() as f32 * 25.0;
+        let ampm = fmt::am_pm(hour);
+        let w = p.measure(ampm, 13.0, Weight::Semibold);
         p.text(
-            fmt::am_pm(hour),
-            Rect::new(col.x + approx_w + 6.0, col.y + 24.0, 40.0, 20.0),
+            ampm,
+            Rect::new(used + 6.0, col.y + 24.0, w + 4.0, 20.0),
             13.0,
             Weight::Semibold,
             p.pal.dim,
             Align::Left,
         );
+        used += 6.0 + w;
     }
     if let Some(w) = v.weather {
-        let wr = Rect::new(col.right() - 120.0, col.y + 4.0, 120.0, 26.0);
-        p.text(
-            &format!("{}°", w.temp.round()),
-            Rect::new(wr.x, wr.y, wr.w - 28.0, wr.h),
-            20.0,
-            Weight::Semibold,
-            p.pal.text,
-            Align::Right,
-        );
-        p.icon(
-            w.sky.glyph(w.day),
-            Rect::new(wr.right() - 24.0, wr.y, 24.0, wr.h),
-            16.0,
-            p.pal.accent,
-        );
-        p.text(
-            &format!("{}  ·  {}", w.sky.label(), w.high_low()),
-            Rect::new(col.x, col.y + 30.0, col.w, 18.0),
-            11.0,
-            Weight::Regular,
-            p.pal.dim,
-            Align::Right,
-        );
+        let wx = used + 16.0;
+        let ww = col.right() - wx;
+        if ww >= 60.0 {
+            let top = Rect::new(wx, col.y + 2.0, ww, 28.0);
+            p.text(
+                &format!("{}°", w.temp.round()),
+                Rect::new(top.x, top.y, top.w - 26.0, top.h),
+                22.0,
+                Weight::Light,
+                p.pal.text,
+                Align::Right,
+            );
+            p.icon(
+                w.sky.glyph(w.day),
+                Rect::new(top.right() - 22.0, top.y, 22.0, top.h),
+                15.0,
+                p.pal.accent,
+            );
+            let detail = if ww >= 150.0 {
+                format!("{}  ·  {}", w.sky.label(), w.high_low())
+            } else {
+                w.sky.label().to_string()
+            };
+            p.text(
+                &detail,
+                Rect::new(wx, col.y + 30.0, ww, 18.0),
+                11.0,
+                Weight::Regular,
+                p.pal.dim,
+                Align::Right,
+            );
+        }
     }
     p.text(
         &fmt::date(wd, mo, day),
@@ -762,7 +778,7 @@ fn sound(p: &mut Painter, c: Rect, v: &View) {
 }
 
 fn stat_card(p: &mut Painter, r: Rect, title: &str, big: &str, sub: &str) {
-    p.fill_round(r, 20.0, p.pal.card);
+    p.card(r, 20.0, 0.0);
     p.text(
         title,
         Rect::new(r.x + 16.0, r.y + 12.0, r.w - 32.0, 18.0),
@@ -774,8 +790,8 @@ fn stat_card(p: &mut Painter, r: Rect, title: &str, big: &str, sub: &str) {
     p.text(
         big,
         Rect::new(r.x + 16.0, r.y + 30.0, r.w - 32.0, 38.0),
-        28.0,
-        Weight::Semibold,
+        30.0,
+        Weight::Light,
         p.pal.text,
         Align::Left,
     );
@@ -856,7 +872,7 @@ fn system(p: &mut Painter, c: Rect, v: &View) {
     );
 
     let bottom = Rect::new(c.x, c.bottom() - 52.0, c.w, 52.0);
-    p.fill_round(bottom, 18.0, p.pal.card);
+    p.card(bottom, 18.0, 0.0);
     let halves = bottom.inset(4.0).columns(2, 8.0);
     p.text(
         &format!("Up for {}", fmt::uptime(Stats::uptime_secs())),
@@ -903,15 +919,15 @@ fn tools(p: &mut Painter, c: Rect, v: &View) {
                 _ => false,
             };
             let h = p.hover(hit);
-            let bg = if on {
-                p.pal.accent
-            } else {
-                p.pal.card.mix(p.pal.card_hi, h)
-            };
             let cell2 = p.press_inset(hit, *cell);
-            p.fill_round(cell2, 20.0, bg);
+            if on {
+                p.fill_round(cell2, 20.0, p.pal.accent.with_alpha(0.20 + 0.08 * h));
+                p.stroke_round(cell2, 20.0, p.pal.accent.with_alpha(0.35), 1.0);
+            } else {
+                p.card(cell2, 20.0, h);
+            }
             let fg = if on {
-                p.pal.on_accent
+                p.pal.accent
             } else if hit.needs_hold() {
                 p.pal.text.mix(p.pal.danger, h)
             } else {
@@ -952,32 +968,19 @@ fn tools(p: &mut Painter, c: Rect, v: &View) {
             p.hit(*cell, hit);
         }
     }
-    let hint = match p.hovered {
-        Some(h) if h.needs_hold() => "Hold to confirm",
-        Some(Hit::Timer) => "Click adds 5 minutes, right-click pauses, middle-click clears",
-        Some(Hit::Screenshot) => "Opens the Windows snipping tool",
-        _ => "",
-    };
-    p.text(
-        hint,
-        Rect::new(c.x, c.bottom() - 18.0, c.w, 18.0),
-        11.0,
-        Weight::Regular,
-        p.pal.dim,
-        Align::Center,
-    );
+    // What each tile does is explained by its hover tip.
 }
 
 /// A segmented control: one pill per choice.
 fn segments(p: &mut Painter, r: Rect, labels: &[&str], selected: usize, hit: fn(u8) -> Hit) {
-    p.fill_round(r, r.h / 2.0, p.pal.card);
+    p.card(r, r.h / 2.0, 0.0);
     let cells = r.inset(3.0).columns(labels.len(), 4.0);
     for (i, (cell, label)) in cells.iter().zip(labels).enumerate() {
         let hh = hit(i as u8);
         let on = i == selected;
         let h = p.hover(hh);
         if on {
-            p.fill_round(*cell, cell.h / 2.0, p.pal.accent);
+            p.fill_round(*cell, cell.h / 2.0, p.pal.accent.with_alpha(0.20));
         } else if h > 0.0 {
             p.fill_round(*cell, cell.h / 2.0, p.pal.card_hi.with_alpha(h));
         }
@@ -986,7 +989,7 @@ fn segments(p: &mut Painter, r: Rect, labels: &[&str], selected: usize, hit: fn(
             *cell,
             11.0,
             Weight::Semibold,
-            if on { p.pal.on_accent } else { p.pal.text },
+            if on { p.pal.accent } else { p.pal.text },
             Align::Center,
         );
         p.hit(*cell, hh);
@@ -1387,7 +1390,7 @@ fn shelf_page(p: &mut Painter, c: Rect, v: &View) {
         let hit = Hit::ShelfItem(i as u8);
         let h = p.hover(hit).max(p.hover(Hit::ShelfRemove(i as u8)));
         let r = p.press_inset(hit, cell);
-        p.fill_round(r, 16.0, p.pal.card.mix(p.pal.card_hi, h));
+        p.card(r, 16.0, h);
         p.hit(cell, hit);
         let icon = Rect::new(r.x + 14.0, r.y + 14.0, 28.0, 28.0);
         p.icon(shelf_glyph(item), icon, 20.0, p.pal.accent);
@@ -1433,4 +1436,134 @@ fn shelf_page(p: &mut Painter, c: Rect, v: &View) {
             }
         }
     }
+}
+
+/// What a button does, shown after the mouse rests on it.
+pub fn tip(h: Hit, v: &View) -> String {
+    let on_off = |name: &str, on: Option<bool>| match on {
+        Some(true) => format!("{name} is on. Click to turn it off"),
+        Some(false) => format!("{name} is off. Click to turn it on"),
+        None => format!("{name} isn't available on this PC"),
+    };
+    match h {
+        Hit::Page(i) => PAGES
+            .get(i as usize)
+            .map(|(n, _)| n.to_string())
+            .unwrap_or_default(),
+        Hit::PlayPause => {
+            if v.media.playing {
+                "Pause".into()
+            } else {
+                "Play".into()
+            }
+        }
+        Hit::Next => "Next track".into(),
+        Hit::Prev => "Previous track".into(),
+        Hit::Seek => "Click or drag to jump to a point in the song".into(),
+        Hit::Cover => "Open the Media page".into(),
+        Hit::Volume => format!(
+            "Volume {}. Drag or scroll to change it",
+            v.volume.map(|(l, _)| fmt::percent(l)).unwrap_or_default()
+        ),
+        Hit::Mute => {
+            if v.volume.map(|(_, m)| m).unwrap_or(false) {
+                "Unmute".into()
+            } else {
+                "Mute".into()
+            }
+        }
+        Hit::Wifi => on_off("Wi-Fi", v.radios.wifi),
+        Hit::Bluetooth => on_off("Bluetooth", v.radios.bluetooth),
+        Hit::KeepAwake => {
+            if v.keep_awake {
+                "Keep awake is on: your PC won't sleep or turn off the screen. Click to turn it off"
+                    .into()
+            } else {
+                "Keep awake: click to stop your PC from sleeping or turning off the screen".into()
+            }
+        }
+        Hit::Timer => "Timer: click adds 5 minutes, right-click pauses, middle-click clears".into(),
+        Hit::Lock => "Lock your PC".into(),
+        Hit::Sleep => "Put your PC to sleep".into(),
+        Hit::SignOut => "Hold to sign out of Windows".into(),
+        Hit::Restart => "Hold to restart your PC".into(),
+        Hit::Shutdown => "Hold to shut down your PC".into(),
+        Hit::Screenshot => "Take a screenshot with the Windows snipping tool".into(),
+        Hit::Pill => "Open Brim".into(),
+        Hit::AppVolume(i) => v
+            .apps
+            .get(i as usize)
+            .map(|a| {
+                format!(
+                    "{} at {}. Drag or scroll to change it",
+                    a.name,
+                    fmt::percent(a.level)
+                )
+            })
+            .unwrap_or_default(),
+        Hit::AppMute(i) => v
+            .apps
+            .get(i as usize)
+            .map(|a| format!("{} {}", if a.muted { "Unmute" } else { "Mute" }, a.name))
+            .unwrap_or_default(),
+        Hit::LyricsToggle => {
+            if v.show_lyrics {
+                "Hide the lyrics".into()
+            } else {
+                "Show synced lyrics".into()
+            }
+        }
+        Hit::LyricLine(_) => "Jump to this line".into(),
+        Hit::Look(i) => Look::ALL
+            .get(i as usize)
+            .map(|l| {
+                let mut n = l.name().to_string();
+                n[..1].make_ascii_uppercase();
+                format!("{n} theme")
+            })
+            .unwrap_or_default(),
+        Hit::Island(i) => [
+            "Show the pill while something plays",
+            "Always show the pill, with the clock",
+            "Never show the pill",
+        ][i.min(2) as usize]
+            .into(),
+        Hit::Screen(i) => {
+            if i == 0 {
+                "Open on the screen the mouse is on".into()
+            } else {
+                "Always open on the main screen".into()
+            }
+        }
+        Hit::Opt(o) => match o {
+            Opt::Clock24 => "Show the time as 21:30 instead of 9:30",
+            Opt::ReduceMotion => "Turn off animations",
+            Opt::HideFullscreen => "Stay out of the way during games, videos and presentations",
+            Opt::Autostart => "Start Brim when you sign in to Windows",
+            Opt::Lyrics => "Fetch time-synced lyrics from lrclib.net for the song playing",
+            Opt::Fahrenheit => "Show temperatures in Fahrenheit",
+            Opt::ShelfKeep => "Keep shelf items when Brim restarts (only paths and text are saved)",
+        }
+        .into(),
+        Hit::City => {
+            "Type a city for weather, then press Enter. Leave it empty to turn weather off".into()
+        }
+        Hit::EditConfig => "Open config.toml in your text editor".into(),
+        Hit::ShelfItem(_) => "Click to copy, or drag it out to drop it somewhere".into(),
+        Hit::ShelfRemove(_) => "Remove from the shelf".into(),
+        Hit::ShelfClear => "Remove everything from the shelf".into(),
+    }
+}
+
+/// Draw the hover tip for whatever is under the mouse.
+pub fn draw_tooltip(p: &mut Painter, bounds: Rect, v: &View, alpha: f32) {
+    let Some(h) = p.hovered else { return };
+    if matches!(h, Hit::Pill | Hit::LyricLine(_)) && alpha < 1.0 {
+        return;
+    }
+    let Some(anchor) = p.hits.iter().rev().find(|(_, k)| *k == h).map(|(r, _)| *r) else {
+        return;
+    };
+    let text = tip(h, v);
+    p.tooltip(&text, anchor, bounds, alpha);
 }

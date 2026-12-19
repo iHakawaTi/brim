@@ -70,6 +70,9 @@ const T_WATCH: usize = 5;
 const T_LYRIC: usize = 6;
 const T_CARET: usize = 7;
 const T_COPIED: usize = 8;
+const T_TIP: usize = 9;
+/// How long the mouse rests on a button before its tip shows.
+const TIP_DELAY_MS: u32 = 450;
 
 const HOTKEY_ID: i32 = 1;
 const HOLD_SECS: f32 = 0.9;
@@ -136,6 +139,8 @@ struct App {
     autostart: bool,
     editing: Option<String>,
     caret_on: bool,
+
+    tip: Fade,
 
     shelf: Shelf,
     shelf_drag: bool,
@@ -308,6 +313,10 @@ pub fn run() {
             autostart: sys::autostart_enabled(),
             editing: None,
             caret_on: true,
+            tip: Fade {
+                value: 0.0,
+                target: 0.0,
+            },
             shelf: Shelf::default(),
             shelf_drag: false,
             copied: None,
@@ -567,6 +576,7 @@ impl App {
             || self.hold.is_some()
             || (self.art_fade.value - self.art_fade.target).abs() > 0.002
             || (self.shown == Shown::Panel && !self.lyric_scroll.is_settled())
+            || (self.tip.value - self.tip.target).abs() > 0.002
             || self
                 .anims
                 .values()
@@ -597,6 +607,16 @@ impl App {
             self.animate(AnimKey::Hover(new), 1.0);
         }
         self.hovered = h;
+        // Tips wait for the mouse to settle, then fade in.
+        self.tip = Fade {
+            value: 0.0,
+            target: 0.0,
+        };
+        if h.is_some() && self.shown == Shown::Panel {
+            set_timer(self.host, T_TIP, TIP_DELAY_MS);
+        } else {
+            kill_timer(self.host, T_TIP);
+        }
         self.last_frame = now_secs();
         self.invalidate();
     }
@@ -1033,8 +1053,13 @@ impl App {
                 self.worker.send(Cmd::ToggleRadio(wifi));
             }
             Hit::KeepAwake => {
-                self.keep_awake = !self.keep_awake;
-                sys::keep_awake(self.keep_awake);
+                let want = !self.keep_awake;
+                // Only show it as on if Windows accepted the request.
+                if sys::keep_awake(want) {
+                    self.keep_awake = want;
+                } else {
+                    log("Windows refused the keep-awake request");
+                }
             }
             Hit::Timer => {
                 self.timer.add_minutes(now_ms(), 5);
@@ -1699,6 +1724,15 @@ impl App {
                         self.last_frame = now_secs();
                         self.invalidate();
                     }
+                    T_TIP => {
+                        kill_timer(self.host, T_TIP);
+                        self.tip.target = 1.0;
+                        if self.cfg.reduce_motion {
+                            self.tip.value = 1.0;
+                        }
+                        self.last_frame = now_secs();
+                        self.invalidate();
+                    }
                     T_COPIED => {
                         kill_timer(self.host, T_COPIED);
                         self.copied = None;
@@ -1896,6 +1930,7 @@ impl App {
         self.open.step(dt);
         self.page_fade.step(dt, 0.3);
         self.art_fade.step(dt, 0.16);
+        self.tip.step(dt, 0.3);
         if self.art_fade.value >= 1.0 {
             self.prev_art = None;
         }
@@ -2088,6 +2123,15 @@ impl App {
                             ..lay.content
                         };
                         pages::draw_page(&mut p, content, self.page, &view);
+                        p.alpha = shape.content_alpha;
+                        if self.dragging.is_none() && self.hold.is_none() {
+                            pages::draw_tooltip(
+                                &mut p,
+                                shape.body.inset(4.0),
+                                &view,
+                                self.tip.value,
+                            );
+                        }
                         dc.PopAxisAlignedClip();
                     }
                     true
@@ -2147,9 +2191,13 @@ fn gradient(
             .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
             .ok()?;
         let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-            startPoint: windows_numerics::Vector2 { X: body.x, Y: 0.0 },
+            // Straight down: a quiet light-to-dark fall, like light from above.
+            startPoint: windows_numerics::Vector2 {
+                X: body.center_x(),
+                Y: 0.0,
+            },
             endPoint: windows_numerics::Vector2 {
-                X: body.right(),
+                X: body.center_x(),
                 Y: body.bottom().max(1.0),
             },
         };

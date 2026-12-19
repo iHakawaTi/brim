@@ -92,6 +92,7 @@ pub enum Align {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Weight {
+    Light,
     Regular,
     Semibold,
     Bold,
@@ -140,6 +141,7 @@ impl Fonts {
             shared.text_font
         });
         let w = match weight {
+            Weight::Light => DWRITE_FONT_WEIGHT_LIGHT,
             Weight::Regular => DWRITE_FONT_WEIGHT_NORMAL,
             Weight::Semibold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
             Weight::Bold => DWRITE_FONT_WEIGHT_BOLD,
@@ -223,6 +225,91 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// A raised surface: translucent fill, a hairline edge and a faint light
+    /// along the top, so cards read as layers. `h` is the hover amount.
+    pub fn card(&self, r: Rect, radius: f32, h: f32) {
+        if r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+        self.fill_round(r, radius, self.pal.card.mix(self.pal.card_hi, h));
+        self.stroke_round(r, radius, self.pal.outline, 1.0);
+        let top = if self.pal.light { 0.5 } else { 0.06 };
+        let inset = radius * 0.6;
+        self.line(
+            r.x + inset,
+            r.y + 0.75,
+            r.right() - inset,
+            r.y + 0.75,
+            Rgba::rgb(255, 255, 255).with_alpha(top),
+            1.0,
+        );
+    }
+
+    /// Width of `s` in DIPs, for laying things out next to text.
+    pub fn measure(&mut self, s: &str, size: f32, weight: Weight) -> f32 {
+        let Some(fmt) = self.fonts.get(self.shared, size, weight, false) else {
+            return s.chars().count() as f32 * size * 0.55;
+        };
+        let w = wide(s);
+        unsafe {
+            let Ok(layout) = self
+                .shared
+                .dwrite
+                .CreateTextLayout(&w, &fmt, 10_000.0, 1_000.0)
+            else {
+                return s.chars().count() as f32 * size * 0.55;
+            };
+            let mut m = DWRITE_TEXT_METRICS::default();
+            if layout.GetMetrics(&mut m).is_ok() {
+                m.widthIncludingTrailingWhitespace
+            } else {
+                s.chars().count() as f32 * size * 0.55
+            }
+        }
+    }
+
+    /// A small label that explains the button under the mouse.
+    pub fn tooltip(&mut self, text: &str, anchor: Rect, bounds: Rect, alpha: f32) {
+        if text.is_empty() || alpha <= 0.01 {
+            return;
+        }
+        let size = 11.0;
+        let w = (self.measure(text, size, Weight::Regular) + 20.0).min(bounds.w - 8.0);
+        let h = 24.0;
+        let mut x = anchor.center_x() - w / 2.0;
+        x = x.clamp(bounds.x + 4.0, bounds.right() - w - 4.0);
+        // Below the button if there's room, otherwise above it.
+        let below = anchor.bottom() + 6.0;
+        let y = if below + h <= bounds.bottom() - 2.0 {
+            below
+        } else {
+            (anchor.y - h - 6.0).max(bounds.y + 2.0)
+        };
+        let r = Rect::new(x, y, w, h);
+        let keep = self.alpha;
+        self.alpha = keep * alpha;
+        let face = if self.pal.light {
+            Rgba::rgb(0x24, 0x26, 0x2B)
+        } else {
+            Rgba::rgb(0xF4, 0xF5, 0xF7)
+        };
+        let ink = if self.pal.light {
+            Rgba::rgb(0xF4, 0xF5, 0xF7)
+        } else {
+            Rgba::rgb(0x16, 0x18, 0x1C)
+        };
+        self.fill_round(r, 8.0, face.with_alpha(0.96));
+        self.text(
+            text,
+            r.inset(2.0),
+            size,
+            Weight::Regular,
+            ink,
+            Align::Center,
+        );
+        self.alpha = keep;
+    }
+
     pub fn fill_round(&self, r: Rect, radius: f32, c: Rgba) {
         if r.w <= 0.0 || r.h <= 0.0 {
             return;
@@ -236,7 +323,6 @@ impl<'a> Painter<'a> {
         unsafe { self.dc.FillRoundedRectangle(&rr, &self.brush) }
     }
 
-    #[allow(dead_code)]
     pub fn stroke_round(&self, r: Rect, radius: f32, c: Rgba, width: f32) {
         self.set(c);
         let rr = D2D1_ROUNDED_RECT {
@@ -257,7 +343,6 @@ impl<'a> Painter<'a> {
         unsafe { self.dc.FillEllipse(&e, &self.brush) }
     }
 
-    #[allow(dead_code)]
     pub fn line(&self, x0: f32, y0: f32, x1: f32, y1: f32, c: Rgba, width: f32) {
         self.set(c);
         unsafe {

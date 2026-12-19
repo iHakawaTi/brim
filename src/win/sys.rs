@@ -200,14 +200,17 @@ pub fn open(path: &str) {
     }
 }
 
-pub fn keep_awake(on: bool) {
+/// Keep the PC awake (no sleep, screen stays on) while `on`. The request
+/// belongs to the UI thread, which lives as long as Brim. Returns false if
+/// Windows refused it.
+pub fn keep_awake(on: bool) -> bool {
     unsafe {
         let flags = if on {
             ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED
         } else {
             ES_CONTINUOUS
         };
-        SetThreadExecutionState(flags);
+        SetThreadExecutionState(flags).0 != 0
     }
 }
 

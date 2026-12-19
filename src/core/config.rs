@@ -17,71 +17,76 @@ pub enum Island {
     Off,
 }
 
-/// Brim's themes. "dark" and "light" from 0.1 still work as aliases.
+/// Brim's themes. Names from earlier versions still work as aliases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Look {
-    /// Ink, tinted by the cover of whatever is playing.
+    /// Graphite, tinted by the cover of whatever is playing.
     Album,
-    /// Deep blue-black with a mint accent.
-    #[serde(alias = "dark")]
-    Ink,
-    /// Soft off-white with ink text.
-    #[serde(alias = "light")]
-    Paper,
-    /// Plum night with a coral accent.
-    Dusk,
-    /// Deep green with a lime accent.
-    Forest,
-    /// True black and white; easy on OLED screens.
-    Mono,
-    /// A still teal-to-violet gradient.
-    Aurora,
+    /// Warm near-black with a champagne accent.
+    #[serde(alias = "ink", alias = "dark")]
+    Graphite,
+    /// Deep navy with an ice-blue accent.
+    #[serde(alias = "ocean")]
+    Midnight,
+    /// True black; easy on OLED screens.
+    #[serde(alias = "mono")]
+    Obsidian,
+    /// Deep green with a soft jade accent.
+    #[serde(alias = "forest")]
+    Emerald,
+    /// Dark plum with a lilac accent.
+    #[serde(alias = "dusk")]
+    Plum,
+    /// Dark rosewood with a peach accent.
+    #[serde(alias = "rose")]
+    Rosewood,
     /// Cool grey-blue.
     Slate,
-    /// Warm light sand.
-    Sand,
-    /// Deep sea blue.
-    Ocean,
-    /// Soft dark rose.
-    Rose,
-    /// Light glass: the desktop shows through, softly.
-    Frost,
+    /// A still teal-to-violet gradient.
+    Aurora,
     /// Dark glass: the desktop shows through, softly.
     Smoke,
+    /// Light glass: the desktop shows through, softly.
+    Frost,
+    /// Soft white.
+    #[serde(alias = "paper", alias = "light")]
+    Porcelain,
+    /// Warm light sand.
+    Sand,
 }
 
 impl Look {
     pub const ALL: [Look; 13] = [
         Look::Album,
-        Look::Ink,
+        Look::Graphite,
+        Look::Midnight,
+        Look::Obsidian,
+        Look::Emerald,
+        Look::Plum,
+        Look::Rosewood,
         Look::Slate,
-        Look::Ocean,
-        Look::Forest,
-        Look::Dusk,
-        Look::Rose,
-        Look::Mono,
         Look::Aurora,
         Look::Smoke,
         Look::Frost,
-        Look::Paper,
+        Look::Porcelain,
         Look::Sand,
     ];
     pub fn name(self) -> &'static str {
         match self {
             Look::Album => "album",
-            Look::Ink => "ink",
-            Look::Paper => "paper",
-            Look::Dusk => "dusk",
-            Look::Forest => "forest",
-            Look::Mono => "mono",
-            Look::Aurora => "aurora",
+            Look::Graphite => "graphite",
+            Look::Midnight => "midnight",
+            Look::Obsidian => "obsidian",
+            Look::Emerald => "emerald",
+            Look::Plum => "plum",
+            Look::Rosewood => "rosewood",
             Look::Slate => "slate",
-            Look::Sand => "sand",
-            Look::Ocean => "ocean",
-            Look::Rose => "rose",
-            Look::Frost => "frost",
+            Look::Aurora => "aurora",
             Look::Smoke => "smoke",
+            Look::Frost => "frost",
+            Look::Porcelain => "porcelain",
+            Look::Sand => "sand",
         }
     }
 }
@@ -220,11 +225,11 @@ hotkey = "Win+Alt+B"
 # The small pill at the top: "media" (while something plays), "always", or "off".
 island = "media"
 
-# Theme: "album" (tinted by the cover of what's playing), "ink", "slate", "ocean",
-# "forest", "dusk", "rose", "mono", "aurora", "smoke" and "frost" (see-through glass),
-# "paper" or "sand" (light).
+# Theme: "album" (follows the cover of what's playing), "graphite", "midnight",
+# "obsidian", "emerald", "plum", "rosewood", "slate", "aurora", "smoke" and "frost"
+# (see-through glass), "porcelain" or "sand" (light).
 look = "album"
-# Accent color for the album and ink themes.
+# Accent color for the album theme when nothing is playing.
 accent = "#8BD3C7"
 
 # "mouse" opens on the screen the mouse is on, "primary" keeps it on the main one.
@@ -336,8 +341,23 @@ mod tests {
 
     #[test]
     fn old_theme_names_still_work() {
-        assert_eq!(Config::from_toml("look = \"dark\"").0.look, Look::Ink);
-        assert_eq!(Config::from_toml("look = \"light\"").0.look, Look::Paper);
+        for (old, new) in [
+            ("dark", Look::Graphite),
+            ("ink", Look::Graphite),
+            ("light", Look::Porcelain),
+            ("paper", Look::Porcelain),
+            ("ocean", Look::Midnight),
+            ("mono", Look::Obsidian),
+            ("forest", Look::Emerald),
+            ("dusk", Look::Plum),
+            ("rose", Look::Rosewood),
+        ] {
+            assert_eq!(
+                Config::from_toml(&format!("look = \"{old}\"")).0.look,
+                new,
+                "{old}"
+            );
+        }
         for l in Look::ALL {
             let (cfg, p) = Config::from_toml(&format!("look = \"{}\"", l.name()));
             assert_eq!(cfg.look, l);
@@ -347,13 +367,13 @@ mod tests {
 
     #[test]
     fn set_key_keeps_comments() {
-        let out = set_key(DEFAULT_FILE, "look", "\"dusk\"");
-        assert!(out.contains("look = \"dusk\""));
+        let out = set_key(DEFAULT_FILE, "look", "\"plum\"");
+        assert!(out.contains("look = \"plum\""));
         assert!(out.contains("# Theme:"));
         assert_eq!(out.matches("look =").count(), 1);
         let (cfg, p) = Config::from_toml(&out);
         assert!(p.is_empty());
-        assert_eq!(cfg.look, Look::Dusk);
+        assert_eq!(cfg.look, Look::Plum);
         // Keys that aren't there yet are added at the end.
         let out = set_key("island = \"off\"\n", "lyrics", "true");
         assert_eq!(out, "island = \"off\"\nlyrics = true\n");
