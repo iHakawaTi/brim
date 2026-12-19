@@ -17,13 +17,56 @@ pub enum Island {
     Off,
 }
 
+/// Brim's themes. "dark" and "light" from 0.1 still work as aliases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Look {
-    Dark,
-    Light,
-    /// Dark, tinted by the album art of whatever is playing.
+    /// Ink, tinted by the cover of whatever is playing.
     Album,
+    /// Deep blue-black with a mint accent.
+    #[serde(alias = "dark")]
+    Ink,
+    /// Soft off-white with ink text.
+    #[serde(alias = "light")]
+    Paper,
+    /// Plum night with a coral accent.
+    Dusk,
+    /// Deep green with a lime accent.
+    Forest,
+    /// True black and white; easy on OLED screens.
+    Mono,
+    /// A still teal-to-violet gradient.
+    Aurora,
+}
+
+impl Look {
+    pub const ALL: [Look; 7] = [
+        Look::Album,
+        Look::Ink,
+        Look::Paper,
+        Look::Dusk,
+        Look::Forest,
+        Look::Mono,
+        Look::Aurora,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Look::Album => "album",
+            Look::Ink => "ink",
+            Look::Paper => "paper",
+            Look::Dusk => "dusk",
+            Look::Forest => "forest",
+            Look::Mono => "mono",
+            Look::Aurora => "aurora",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Units {
+    Celsius,
+    Fahrenheit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -54,6 +97,9 @@ pub struct Config {
     pub release_gpu_after_sec: u32,
     pub clock_24h: bool,
     pub start_page: String,
+    pub lyrics: bool,
+    pub weather_city: String,
+    pub temperature_unit: Units,
 }
 
 impl Default for Config {
@@ -75,6 +121,9 @@ impl Default for Config {
             release_gpu_after_sec: 6,
             clock_24h: false,
             start_page: "home".into(),
+            lyrics: false,
+            weather_city: String::new(),
+            temperature_unit: Units::Celsius,
         }
     }
 }
@@ -145,7 +194,8 @@ hotkey = "Win+Alt+B"
 # The small pill at the top: "media" (while something plays), "always", or "off".
 island = "media"
 
-# "dark", "light", or "album" (dark, tinted by the cover of what's playing).
+# Theme: "album" (ink, tinted by the cover of what's playing), "ink", "paper",
+# "dusk", "forest", "mono" or "aurora".
 look = "album"
 accent = "#5EEAD4"
 
@@ -160,9 +210,58 @@ release_gpu_after_sec = 6
 
 clock_24h = false
 
-# Page the panel opens on: "home", "media", "system" or "tools".
+# Page the panel opens on: "home", "media", "sound", "system", "tools" or "settings".
 start_page = "home"
+
+# Optional web lookups. Both are off until you turn them on.
+# Synced lyrics come from lrclib.net (sends the song's title, artist, album and length).
+lyrics = false
+# Weather comes from open-meteo.com (sends the city you type). Empty means off.
+weather_city = ""
+temperature_unit = "celsius"
 "##;
+
+/// Set one `key = value` line in the config text, keeping every other line
+/// and comment as it is. `value` is already TOML (quoted if a string).
+pub fn set_key(text: &str, key: &str, value: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut found = false;
+    for line in text.lines() {
+        let t = line.trim_start();
+        let is_key = !t.starts_with('#')
+            && t.split('=')
+                .next()
+                .map(|k| k.trim() == key)
+                .unwrap_or(false)
+            && t.contains('=');
+        if is_key && !found {
+            out.push_str(&format!("{key} = {value}"));
+            found = true;
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    if !found {
+        out.push_str(&format!("{key} = {value}\n"));
+    }
+    out
+}
+
+/// A TOML string literal.
+pub fn quote(s: &str) -> String {
+    let mut q = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => q.push_str("\\\""),
+            '\\' => q.push_str("\\\\"),
+            c if c.is_control() => {}
+            c => q.push(c),
+        }
+    }
+    q.push('"');
+    q
+}
 
 #[cfg(test)]
 mod tests {
@@ -202,6 +301,42 @@ mod tests {
         let (cfg, problems) = Config::from_toml("look = \"neon\"");
         assert_eq!(cfg.look, Look::Album);
         assert!(!problems.is_empty());
+    }
+
+    #[test]
+    fn old_theme_names_still_work() {
+        assert_eq!(Config::from_toml("look = \"dark\"").0.look, Look::Ink);
+        assert_eq!(Config::from_toml("look = \"light\"").0.look, Look::Paper);
+        for l in Look::ALL {
+            let (cfg, p) = Config::from_toml(&format!("look = \"{}\"", l.name()));
+            assert_eq!(cfg.look, l);
+            assert!(p.is_empty());
+        }
+    }
+
+    #[test]
+    fn set_key_keeps_comments() {
+        let out = set_key(DEFAULT_FILE, "look", "\"dusk\"");
+        assert!(out.contains("look = \"dusk\""));
+        assert!(out.contains("# Theme:"));
+        assert_eq!(out.matches("look =").count(), 1);
+        let (cfg, p) = Config::from_toml(&out);
+        assert!(p.is_empty());
+        assert_eq!(cfg.look, Look::Dusk);
+        // Keys that aren't there yet are added at the end.
+        let out = set_key("island = \"off\"\n", "lyrics", "true");
+        assert_eq!(out, "island = \"off\"\nlyrics = true\n");
+        // A commented-out key is not touched.
+        let out = set_key("# look = \"x\"\n", "look", "\"ink\"");
+        assert!(out.starts_with("# look = \"x\"\nlook = \"ink\""));
+    }
+
+    #[test]
+    fn quoting() {
+        assert_eq!(quote("Amman"), "\"Amman\"");
+        assert_eq!(quote("a\"b\\c"), "\"a\\\"b\\\\c\"");
+        let (cfg, _) = Config::from_toml(&format!("weather_city = {}", quote("Paris, \"Texas\"")));
+        assert_eq!(cfg.weather_city, "Paris, \"Texas\"");
     }
 
     #[test]

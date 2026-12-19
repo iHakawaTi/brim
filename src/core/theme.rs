@@ -74,6 +74,9 @@ pub fn parse_hex(s: &str) -> Option<Rgba> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     pub bg: Rgba,
+    /// Second background color for a still vertical gradient (Aurora), or
+    /// the same as `bg`. A gradient brush costs the same as a solid fill.
+    pub bg2: Rgba,
     pub card: Rgba,
     pub card_hi: Rgba,
     pub text: Rgba,
@@ -83,59 +86,139 @@ pub struct Palette {
     pub on_accent: Rgba,
     pub danger: Rgba,
     pub outline: Rgba,
+    pub light: bool,
+}
+
+struct Base {
+    bg: Rgba,
+    bg2: Rgba,
+    text: Rgba,
+    dim: Rgba,
+    accent: Rgba,
+    light: bool,
+}
+
+fn base(look: Look, accent: Rgba) -> Base {
+    let white = Rgba::rgb(0xEE, 0xF1, 0xF6);
+    let dark = |bg: Rgba, bg2: Rgba, dim: Rgba, accent: Rgba| Base {
+        bg,
+        bg2,
+        text: white,
+        dim,
+        accent,
+        light: false,
+    };
+    match look {
+        Look::Album | Look::Ink => dark(
+            Rgba::rgb(0x0B, 0x0E, 0x14),
+            Rgba::rgb(0x0B, 0x0E, 0x14),
+            Rgba::rgb(0x8C, 0x95, 0xA6),
+            accent,
+        ),
+        Look::Paper => Base {
+            bg: Rgba::rgb(0xF4, 0xF5, 0xF8),
+            bg2: Rgba::rgb(0xF4, 0xF5, 0xF8),
+            text: Rgba::rgb(0x12, 0x16, 0x1F),
+            dim: Rgba::rgb(0x5B, 0x64, 0x74),
+            accent: Rgba::rgb(0x0F, 0x76, 0x6E),
+            light: true,
+        },
+        Look::Dusk => dark(
+            Rgba::rgb(0x1A, 0x10, 0x24),
+            Rgba::rgb(0x1A, 0x10, 0x24),
+            Rgba::rgb(0xA8, 0x95, 0xB8),
+            Rgba::rgb(0xFF, 0x8A, 0x7A),
+        ),
+        Look::Forest => dark(
+            Rgba::rgb(0x0C, 0x17, 0x12),
+            Rgba::rgb(0x0C, 0x17, 0x12),
+            Rgba::rgb(0x8F, 0xA8, 0x99),
+            Rgba::rgb(0xB5, 0xE8, 0x53),
+        ),
+        Look::Mono => dark(
+            Rgba::rgb(0, 0, 0),
+            Rgba::rgb(0, 0, 0),
+            Rgba::rgb(0x9A, 0x9A, 0x9A),
+            Rgba::rgb(0xFF, 0xFF, 0xFF),
+        ),
+        Look::Aurora => dark(
+            Rgba::rgb(0x07, 0x1E, 0x24),
+            Rgba::rgb(0x1B, 0x10, 0x33),
+            Rgba::rgb(0x9C, 0xA9, 0xC0),
+            Rgba::rgb(0x7D, 0xF3, 0xE1),
+        ),
+    }
 }
 
 impl Palette {
-    /// `album` is the average color of the current cover, if any.
+    /// `accent` is the user's accent (used by Album and Ink); `album` is the
+    /// average color of the current cover, if any.
     pub fn build(look: Look, accent: Rgba, album: Option<Rgba>) -> Palette {
-        let ink = Rgba::rgb(0x0B, 0x0E, 0x14);
-        let (bg, text, dim, card, card_hi, outline) = match look {
-            Look::Light => (
-                Rgba::rgb(0xF4, 0xF5, 0xF8),
-                Rgba::rgb(0x12, 0x16, 0x1F),
-                Rgba::rgb(0x5B, 0x64, 0x74),
-                Rgba::rgb(0xFF, 0xFF, 0xFF),
-                Rgba::rgb(0xE6, 0xE9, 0xF0),
-                Rgba::rgb(0x00, 0x00, 0x00).with_alpha(0.08),
-            ),
-            Look::Dark | Look::Album => {
-                let base = match (look, album) {
-                    // Keep the tint subtle and always dark enough for white text.
-                    (Look::Album, Some(c)) => ink.mix(c.with_alpha(1.0), 0.22),
-                    _ => ink,
-                };
-                (
-                    base,
-                    Rgba::rgb(0xEE, 0xF1, 0xF6),
-                    Rgba::rgb(0x8C, 0x95, 0xA6),
-                    base.mix(Rgba::rgb(0xFF, 0xFF, 0xFF), 0.06),
-                    base.mix(Rgba::rgb(0xFF, 0xFF, 0xFF), 0.12),
-                    Rgba::rgb(0xFF, 0xFF, 0xFF).with_alpha(0.07),
-                )
+        let mut b = base(look, accent);
+        if let (Look::Album, Some(c)) = (look, album) {
+            // Keep the tint subtle, and back it off for bright covers so white
+            // text stays crisp even on the lightest card.
+            let ink = b.bg;
+            let mut t = 0.22;
+            loop {
+                b.bg = ink.mix(c.with_alpha(1.0), t);
+                if t <= 0.0 || contrast(b.text, b.bg.mix(Rgba::rgb(255, 255, 255), 0.13)) >= 7.0 {
+                    break;
+                }
+                t -= 0.02;
             }
+            b.bg2 = b.bg;
+            if saturation(c) > 0.25 {
+                b.accent = brighten_for(c, b.bg);
+            }
+        }
+        let toward = if b.light {
+            Rgba::rgb(0, 0, 0)
+        } else {
+            Rgba::rgb(255, 255, 255)
         };
-        // On the album look the accent follows the cover when the cover has
-        // enough color to be worth following.
-        let accent = match (look, album) {
-            (Look::Album, Some(c)) if saturation(c) > 0.25 => brighten_for(c, bg),
-            _ => accent,
+        let mid = b.bg.mix(b.bg2, 0.5);
+        let (card, card_hi) = if b.light {
+            (Rgba::rgb(0xFF, 0xFF, 0xFF), Rgba::rgb(0xE6, 0xE9, 0xF0))
+        } else {
+            (mid.mix(toward, 0.07), mid.mix(toward, 0.13))
         };
-        let on_accent =
-            if contrast(accent, Rgba::rgb(0, 0, 0)) >= contrast(accent, Rgba::rgb(255, 255, 255)) {
-                Rgba::rgb(0x0B, 0x0E, 0x14)
-            } else {
-                Rgba::rgb(0xFF, 0xFF, 0xFF)
-            };
+        // Secondary text must stay readable on the lightest card too.
+        let mut dim = b.dim;
+        for _ in 0..10 {
+            if contrast(dim, card_hi) >= 3.2
+                && contrast(dim, b.bg) >= 3.2
+                && contrast(dim, b.bg2) >= 3.2
+            {
+                break;
+            }
+            dim = dim.mix(b.text, 0.15);
+        }
+        let outline = toward.with_alpha(if b.light { 0.08 } else { 0.07 });
+        let on_accent = if contrast(b.accent, Rgba::rgb(0, 0, 0))
+            >= contrast(b.accent, Rgba::rgb(255, 255, 255))
+        {
+            Rgba::rgb(0x0B, 0x0E, 0x14)
+        } else {
+            Rgba::rgb(0xFF, 0xFF, 0xFF)
+        };
+        let danger = if b.light {
+            Rgba::rgb(0xC5, 0x22, 0x22)
+        } else {
+            Rgba::rgb(0xF8, 0x71, 0x71)
+        };
         Palette {
-            bg,
+            bg: b.bg,
+            bg2: b.bg2,
             card,
             card_hi,
-            text,
+            text: b.text,
             dim,
-            accent,
+            accent: b.accent,
             on_accent,
-            danger: Rgba::rgb(0xF8, 0x71, 0x71),
+            danger,
             outline,
+            light: b.light,
         }
     }
 }
@@ -178,15 +261,18 @@ mod tests {
     #[test]
     fn text_is_readable_on_every_look() {
         let accent = parse_hex("#5EEAD4").unwrap();
-        for look in [Look::Dark, Look::Light, Look::Album] {
+        for look in Look::ALL {
             for album in [
                 None,
                 Some(Rgba::rgb(250, 240, 20)),
                 Some(Rgba::rgb(10, 10, 120)),
             ] {
                 let p = Palette::build(look, accent, album);
-                assert!(contrast(p.text, p.bg) >= 7.0, "{look:?} {album:?}");
-                assert!(contrast(p.dim, p.bg) >= 3.0, "{look:?} {album:?}");
+                for bg in [p.bg, p.bg2, p.card, p.card_hi] {
+                    assert!(contrast(p.text, bg) >= 7.0, "{look:?} {album:?}");
+                    assert!(contrast(p.dim, bg) >= 3.0, "{look:?} {album:?}");
+                }
+                assert!(contrast(p.accent, p.bg) >= 3.0, "{look:?} {album:?}");
                 assert!(contrast(p.on_accent, p.accent) >= 3.0, "{look:?} {album:?}");
             }
         }
@@ -200,7 +286,24 @@ mod tests {
         let red = Palette::build(Look::Album, accent, Some(Rgba::rgb(200, 30, 40)));
         assert_ne!(red.accent, accent);
         assert!(contrast(red.accent, red.bg) >= 4.5);
-        let dark = Palette::build(Look::Dark, accent, Some(Rgba::rgb(200, 30, 40)));
+        let dark = Palette::build(Look::Ink, accent, Some(Rgba::rgb(200, 30, 40)));
         assert_eq!(dark.accent, accent);
+    }
+
+    #[test]
+    fn themes_are_distinct() {
+        let accent = parse_hex("#5EEAD4").unwrap();
+        let all: Vec<Palette> = Look::ALL
+            .iter()
+            .map(|l| Palette::build(*l, accent, None))
+            .collect();
+        for i in 1..all.len() {
+            for j in (i + 1)..all.len() {
+                assert_ne!(all[i], all[j]);
+            }
+        }
+        assert!(Palette::build(Look::Paper, accent, None).light);
+        let aurora = Palette::build(Look::Aurora, accent, None);
+        assert_ne!(aurora.bg, aurora.bg2);
     }
 }

@@ -14,6 +14,17 @@ use crate::core::theme::{Palette, Rgba};
 use crate::win::gfx::Shared;
 use crate::win::util::wide;
 
+/// On/off settings shown as switches on the Settings page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Opt {
+    Clock24,
+    ReduceMotion,
+    HideFullscreen,
+    Autostart,
+    Lyrics,
+    Fahrenheit,
+}
+
 /// Things that can be clicked. Recorded with their rectangle each frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Hit {
@@ -36,6 +47,16 @@ pub enum Hit {
     Shutdown,
     Settings,
     Pill,
+    AppVolume(u8),
+    AppMute(u8),
+    LyricsToggle,
+    LyricLine(u16),
+    Look(u8),
+    Island(u8),
+    Screen(u8),
+    Opt(Opt),
+    City,
+    EditConfig,
 }
 
 impl Hit {
@@ -43,7 +64,20 @@ impl Hit {
     pub fn needs_hold(self) -> bool {
         matches!(self, Hit::SignOut | Hit::Restart | Hit::Shutdown)
     }
+    /// Sliders: press and drag.
+    pub fn is_slider(self) -> bool {
+        matches!(self, Hit::Volume | Hit::Seek | Hit::AppVolume(_))
+    }
 }
+
+/// Small animated values keyed by what they belong to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AnimKey {
+    Hover(Hit),
+    Switch(Opt),
+}
+
+pub type Anims = HashMap<AnimKey, crate::core::anim::Fade>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Align {
@@ -146,6 +180,8 @@ pub struct Painter<'a> {
     pub brush: ID2D1SolidColorBrush,
     pub hits: &'a mut Vec<(Rect, Hit)>,
     pub hovered: Option<Hit>,
+    pub pressed: Option<Hit>,
+    pub anims: &'a Anims,
     /// Global opacity multiplier (content fade-in).
     pub alpha: f32,
 }
@@ -159,8 +195,28 @@ impl<'a> Painter<'a> {
         self.hits.push((r, h));
     }
 
-    pub fn is_hovered(&self, h: Hit) -> bool {
-        self.hovered == Some(h)
+    /// 0..1, easing in and out as the mouse enters and leaves `h`.
+    pub fn hover(&self, h: Hit) -> f32 {
+        self.anims
+            .get(&AnimKey::Hover(h))
+            .map(|f| f.value)
+            .unwrap_or(0.0)
+    }
+
+    pub fn switch(&self, o: Opt, on: bool) -> f32 {
+        self.anims
+            .get(&AnimKey::Switch(o))
+            .map(|f| f.value)
+            .unwrap_or(if on { 1.0 } else { 0.0 })
+    }
+
+    /// Pressed buttons sink a little.
+    pub fn press_inset(&self, h: Hit, r: Rect) -> Rect {
+        if self.pressed == Some(h) && self.hovered == Some(h) {
+            r.inset((r.h * 0.05).min(2.0))
+        } else {
+            r
+        }
     }
 
     pub fn fill_round(&self, r: Rect, radius: f32, c: Rgba) {
