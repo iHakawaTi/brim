@@ -64,7 +64,7 @@ fn average(shared: &Shared, src: &IWICFormatConverter) -> Result<Rgba> {
 /// pixels (borders and letterboxing would wash the color out).
 pub fn average_bgra(px: &[u8]) -> Rgba {
     let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
-    for p in px.chunks_exact(4) {
+    for p in px.as_chunks::<4>().0 {
         let (pb, pg, pr) = (p[0] as u32, p[1] as u32, p[2] as u32);
         let sum = pr + pg + pb;
         if !(40..=720).contains(&sum) {
