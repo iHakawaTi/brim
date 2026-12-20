@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows_numerics::Vector2;
 
-use crate::core::layout::Rect;
+use crate::core::layout::{self, Rect};
 use crate::core::theme::{Palette, Rgba};
 use crate::win::gfx::Shared;
 use crate::win::util::wide;
@@ -24,6 +24,7 @@ pub enum Opt {
     Lyrics,
     Fahrenheit,
     ShelfKeep,
+    Alerts,
 }
 
 /// Things that can be clicked. Recorded with their rectangle each frame.
@@ -37,10 +38,18 @@ pub enum Hit {
     Cover,
     Volume,
     Mute,
+    Brightness,
     Wifi,
     Bluetooth,
     KeepAwake,
+    /// The timer tile on Home: opens the Time page.
     Timer,
+    /// Start the timer, or add to it, in minutes.
+    TimerAdd(u8),
+    TimerPause,
+    TimerClear,
+    /// Show the month this many months from now.
+    Month(i8),
     Lock,
     Sleep,
     SignOut,
@@ -70,7 +79,10 @@ impl Hit {
     }
     /// Sliders: press and drag.
     pub fn is_slider(self) -> bool {
-        matches!(self, Hit::Volume | Hit::Seek | Hit::AppVolume(_))
+        matches!(
+            self,
+            Hit::Volume | Hit::Brightness | Hit::Seek | Hit::AppVolume(_)
+        )
     }
 }
 
@@ -78,6 +90,7 @@ impl Hit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnimKey {
     Hover(Hit),
+    Press(Hit),
     Switch(Opt),
 }
 
@@ -95,7 +108,6 @@ pub enum Weight {
     Light,
     Regular,
     Semibold,
-    Bold,
 }
 
 pub fn color(c: Rgba) -> D2D1_COLOR_F {
@@ -138,13 +150,12 @@ impl Fonts {
         let family = windows::core::HSTRING::from(if icon {
             shared.icon_font
         } else {
-            shared.text_font
+            shared.text_font(size)
         });
         let w = match weight {
             Weight::Light => DWRITE_FONT_WEIGHT_LIGHT,
             Weight::Regular => DWRITE_FONT_WEIGHT_NORMAL,
             Weight::Semibold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            Weight::Bold => DWRITE_FONT_WEIGHT_BOLD,
         };
         unsafe {
             let f = shared
@@ -186,7 +197,6 @@ pub struct Painter<'a> {
     pub brush: ID2D1SolidColorBrush,
     pub hits: &'a mut Vec<(Rect, Hit)>,
     pub hovered: Option<Hit>,
-    pub pressed: Option<Hit>,
     pub anims: &'a Anims,
     /// Global opacity multiplier (content fade-in).
     pub alpha: f32,
@@ -218,53 +228,68 @@ impl<'a> Painter<'a> {
 
     /// Pressed buttons sink a little.
     pub fn press_inset(&self, h: Hit, r: Rect) -> Rect {
-        if self.pressed == Some(h) && self.hovered == Some(h) {
-            r.inset((r.h * 0.03).min(1.0))
-        } else {
-            r
+        let t = self
+            .anims
+            .get(&AnimKey::Press(h))
+            .map(|f| f.value)
+            .unwrap_or(0.0);
+        r.inset((r.h * 0.04).min(2.0) * t)
+    }
+
+    /// A quiet surface: a translucent step up from the background with a
+    /// hairline edge. `h` is the hover amount.
+    pub fn card(&self, r: Rect, radius: f32, h: f32) {
+        self.fill_round(r, radius, self.pal.card.mix(self.pal.card_hi, h));
+        self.stroke_round(r, radius, self.pal.outline, 1.0);
+    }
+
+    /// `s` laid out in a box. Digits are all the same width, so clocks and
+    /// percentages don't jiggle as they change.
+    fn layout(
+        &mut self,
+        s: &str,
+        size: f32,
+        weight: Weight,
+        icon: bool,
+        w: f32,
+        h: f32,
+    ) -> Option<IDWriteTextLayout> {
+        let fmt = self.fonts.get(self.shared, size, weight, icon)?;
+        let text = wide(s);
+        unsafe {
+            let l = self
+                .shared
+                .dwrite
+                .CreateTextLayout(&text, &fmt, w, h)
+                .ok()?;
+            if s.bytes().any(|b| b.is_ascii_digit()) {
+                let all = DWRITE_TEXT_RANGE {
+                    startPosition: 0,
+                    length: text.len() as u32,
+                };
+                let _ = l.SetTypography(&self.shared.figures, all);
+            }
+            Some(l)
         }
     }
 
-    /// A raised surface: translucent fill, a hairline edge and a faint light
-    /// along the top, so cards read as layers. `h` is the hover amount.
-    pub fn card(&self, r: Rect, radius: f32, h: f32) {
-        if r.w <= 0.0 || r.h <= 0.0 {
-            return;
+    /// An outline around whatever has the keyboard.
+    pub fn focus_ring(&self, h: Option<Hit>) {
+        let found = self.hits.iter().rev().find(|(_, k)| Some(*k) == h);
+        if let Some((r, _)) = found {
+            let r = r.inset(-3.0);
+            self.stroke_round(r, (r.h / 2.0).min(17.0), self.pal.accent, 2.0);
         }
-        self.fill_round(r, radius, self.pal.card.mix(self.pal.card_hi, h));
-        self.stroke_round(r, radius, self.pal.outline, 1.0);
-        let top = if self.pal.light { 0.5 } else { 0.06 };
-        let inset = radius * 0.6;
-        self.line(
-            r.x + inset,
-            r.y + 0.75,
-            r.right() - inset,
-            r.y + 0.75,
-            Rgba::rgb(255, 255, 255).with_alpha(top),
-            1.0,
-        );
     }
 
     /// Width of `s` in DIPs, for laying things out next to text.
     pub fn measure(&mut self, s: &str, size: f32, weight: Weight) -> f32 {
-        let Some(fmt) = self.fonts.get(self.shared, size, weight, false) else {
-            return s.chars().count() as f32 * size * 0.55;
-        };
-        let w = wide(s);
-        unsafe {
-            let Ok(layout) = self
-                .shared
-                .dwrite
-                .CreateTextLayout(&w, &fmt, 10_000.0, 1_000.0)
-            else {
-                return s.chars().count() as f32 * size * 0.55;
-            };
-            let mut m = DWRITE_TEXT_METRICS::default();
-            if layout.GetMetrics(&mut m).is_ok() {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        match self.layout(s, size, weight, false, 10_000.0, 1_000.0) {
+            Some(l) if unsafe { l.GetMetrics(&mut m) }.is_ok() => {
                 m.widthIncludingTrailingWhitespace
-            } else {
-                s.chars().count() as f32 * size * 0.55
             }
+            _ => s.chars().count() as f32 * size * 0.55,
         }
     }
 
@@ -388,28 +413,38 @@ impl<'a> Painter<'a> {
         if s.is_empty() || r.w <= 0.0 {
             return;
         }
-        let Some(fmt) = self.fonts.get(self.shared, size, weight, icon) else {
+        let Some(l) = self.layout(s, size, weight, icon, r.w, r.h) else {
             return;
         };
+        self.set(c);
         unsafe {
-            let _ = fmt.SetTextAlignment(match align {
+            let _ = l.SetTextAlignment(match align {
                 Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
                 Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
                 Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
             });
-        }
-        self.set(c);
-        let w = wide(s);
-        unsafe {
-            self.dc.DrawText(
-                &w,
-                &fmt,
-                &rf(r),
+            self.dc.DrawTextLayout(
+                Vector2 { X: r.x, Y: r.y },
+                &l,
                 &self.brush,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
             );
         }
+    }
+
+    /// The left `fraction` of a rounded box, cut off straight. Used for thick
+    /// sliders and for hold-to-confirm buttons filling up.
+    pub fn fill_part(&self, r: Rect, radius: f32, fraction: f32, c: Rgba) {
+        let part = Rect::new(r.x, r.y, r.w * fraction.clamp(0.0, 1.0), r.h);
+        if part.w <= 0.0 {
+            return;
+        }
+        unsafe {
+            self.dc
+                .PushAxisAlignedClip(&rf(part), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+        self.fill_round(r, radius, c);
+        unsafe { self.dc.PopAxisAlignedClip() }
     }
 
     /// A rounded progress track with a filled part.
@@ -577,6 +612,62 @@ impl<'a> Painter<'a> {
             };
             self.dc.FillRoundedRectangle(&rr, &brush);
         }
+    }
+}
+
+/// The lip of the island, lit up to `progress` from the left: around the first
+/// corner, along the bottom, around the second. This is Brim's signature: it
+/// carries the song's position, or the timer's.
+pub fn rim_geometry(
+    factory: &ID2D1Factory1,
+    body: Rect,
+    corner: f32,
+    progress: f32,
+    inset: f32,
+) -> Option<ID2D1PathGeometry1> {
+    let b = Rect::new(body.x + inset, body.y, body.w - 2.0 * inset, body.h - inset);
+    let c = (corner - inset).min(b.h).min(b.w / 2.0);
+    if c <= 0.0 || b.w <= 0.0 || progress <= 0.0 {
+        return None;
+    }
+    let (first, line, last) = layout::rim_parts(progress, b.w, c);
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let arc = |x: f32, y: f32| D2D1_ARC_SEGMENT {
+        point: Vector2 { X: x, Y: y },
+        size: D2D_SIZE_F {
+            width: c,
+            height: c,
+        },
+        rotationAngle: 0.0,
+        sweepDirection: D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+        arcSize: D2D1_ARC_SIZE_SMALL,
+    };
+    unsafe {
+        let geo = factory.CreatePathGeometry().ok()?;
+        let sink = geo.Open().ok()?;
+        let start = Vector2 {
+            X: b.x,
+            Y: b.bottom() - c,
+        };
+        sink.BeginFigure(start, D2D1_FIGURE_BEGIN_HOLLOW);
+        let a = first * quarter;
+        sink.AddArc(&arc(b.x + c - c * a.cos(), b.bottom() - c + c * a.sin()));
+        if line > 0.0 {
+            sink.AddLine(Vector2 {
+                X: b.x + c + (b.w - 2.0 * c) * line,
+                Y: b.bottom(),
+            });
+        }
+        if last > 0.0 {
+            let a = last * quarter;
+            sink.AddArc(&arc(
+                b.right() - c + c * a.sin(),
+                b.bottom() - c + c * a.cos(),
+            ));
+        }
+        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        sink.Close().ok()?;
+        Some(geo)
     }
 }
 

@@ -2,6 +2,7 @@
 //! unit-tested on any machine; the Windows layer in `crate::win` calls into it.
 
 pub mod anim;
+pub mod calendar;
 pub mod config;
 pub mod fmt;
 pub mod hotkey;

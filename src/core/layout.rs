@@ -60,6 +60,8 @@ impl Rect {
 /// Size of the resting pill.
 pub const PILL_W: f32 = 196.0;
 pub const PILL_H: f32 = 32.0;
+/// The closed size while nothing shows.
+pub const HIDDEN: (f32, f32) = (PILL_W * 0.6, 0.0);
 /// Where the island meets the screen edge it curves outwards ("shoulders").
 pub const SHOULDER: f32 = 14.0;
 /// Width of the page rail on the left of the panel.
@@ -80,24 +82,18 @@ pub struct IslandShape {
 
 /// `progress` is the open spring's value (0 = pill/closed, 1 = open; may
 /// overshoot slightly). `window_w` is the width of the surface we draw into;
-/// the island is centered in it. `pill_visible` says whether the closed state
-/// is a pill or nothing at all.
+/// the island is centered in it. `rest` is the closed size: the pill's, or
+/// `HIDDEN` when it's tucked away behind the edge, or anything in between.
 pub fn island_shape(
     progress: f32,
     window_w: f32,
     panel_w: f32,
     panel_h: f32,
     corner: f32,
-    pill_visible: bool,
+    rest: (f32, f32),
 ) -> IslandShape {
     let p = progress.max(0.0);
-    let (w0, h0) = if pill_visible {
-        (PILL_W, PILL_H)
-    } else {
-        (PILL_W * 0.6, 0.0)
-    };
-    // Width leads, height follows: the island stretches sideways first, then
-    // drops. Feels like it pours out of the edge instead of zooming.
+    let (w0, h0) = (rest.0.max(0.0), rest.1.max(0.0));
     // Width leads height only slightly: a calm grow, not a stretch.
     let pw = smooth(0.0, 0.85, p.min(1.0)) + (p - 1.0).max(0.0) * 0.3;
     let ph = p;
@@ -111,11 +107,8 @@ pub fn island_shape(
         corner,
         shoulder,
         content_alpha: smooth(0.45, 0.9, p),
-        pill_alpha: if pill_visible {
-            1.0 - smooth(0.0, 0.25, p)
-        } else {
-            0.0
-        },
+        // The pill's contents arrive once it's most of the way out.
+        pill_alpha: (1.0 - smooth(0.0, 0.25, p)) * smooth(PILL_H * 0.5, PILL_H * 0.95, h0),
     }
 }
 
@@ -124,8 +117,31 @@ pub fn open_window_size(panel_w: f32, panel_h: f32) -> (f32, f32) {
     (panel_w + 2.0 * SHOULDER, panel_h)
 }
 
-pub fn pill_window_size() -> (f32, f32) {
-    (PILL_W + 2.0 * SHOULDER, PILL_H)
+/// Size of the window around a pill of the given size.
+pub fn pill_window_size(pill: (f32, f32)) -> (f32, f32) {
+    (pill.0 + 2.0 * SHOULDER, pill.1)
+}
+
+/// The rim fades in as the island comes out of the edge.
+pub fn rim_alpha(body_h: f32) -> f32 {
+    smooth(PILL_H * 0.6, PILL_H, body_h)
+}
+
+/// How much of the rim's left corner, straight part and right corner is lit
+/// (each 0..1) when `progress` of the whole rim is.
+pub fn rim_parts(progress: f32, body_w: f32, corner: f32) -> (f32, f32, f32) {
+    let arc = corner * std::f32::consts::FRAC_PI_2;
+    let line = (body_w - 2.0 * corner).max(0.0);
+    let mut left = (2.0 * arc + line) * progress.clamp(0.0, 1.0);
+    let mut take = |len: f32| {
+        if len <= 0.0 {
+            return 0.0;
+        }
+        let f = (left / len).clamp(0.0, 1.0);
+        left -= len * f;
+        f
+    };
+    (take(arc), take(line), take(arc))
 }
 
 /// Areas of the open panel. `w`/`h` are the window's size in DIPs.
@@ -159,7 +175,7 @@ mod tests {
     #[test]
     fn closed_with_pill_is_the_pill() {
         let (ww, _) = open_window_size(720.0, 280.0);
-        let s = island_shape(0.0, ww, 720.0, 280.0, 28.0, true);
+        let s = island_shape(0.0, ww, 720.0, 280.0, 28.0, (PILL_W, PILL_H));
         assert_eq!(s.body.w, PILL_W);
         assert_eq!(s.body.h, PILL_H);
         assert_eq!(s.content_alpha, 0.0);
@@ -169,7 +185,7 @@ mod tests {
 
     #[test]
     fn closed_without_pill_is_invisible() {
-        let s = island_shape(0.0, 748.0, 720.0, 280.0, 28.0, false);
+        let s = island_shape(0.0, 748.0, 720.0, 280.0, 28.0, HIDDEN);
         assert_eq!(s.body.h, 0.0);
         assert_eq!(s.pill_alpha, 0.0);
         assert_eq!(s.shoulder, 0.0);
@@ -177,7 +193,7 @@ mod tests {
 
     #[test]
     fn open_is_the_panel() {
-        let s = island_shape(1.0, 748.0, 720.0, 280.0, 28.0, true);
+        let s = island_shape(1.0, 748.0, 720.0, 280.0, 28.0, (PILL_W, PILL_H));
         assert_eq!(s.body.w, 720.0);
         assert_eq!(s.body.h, 280.0);
         assert_eq!(s.corner, 28.0);
@@ -191,7 +207,7 @@ mod tests {
         let mut last = (0.0, 0.0);
         for i in 0..=100 {
             let p = i as f32 / 100.0;
-            let s = island_shape(p, 748.0, 720.0, 280.0, 28.0, true);
+            let s = island_shape(p, 748.0, 720.0, 280.0, 28.0, (PILL_W, PILL_H));
             assert!(s.body.w >= last.0 - 1e-3 && s.body.h >= last.1 - 1e-3);
             assert!(s.corner <= s.body.h / 2.0 + 1e-3 && s.corner <= s.body.w / 2.0 + 1e-3);
             assert!(s.body.x >= 0.0, "fits in window at p={p}");
@@ -200,8 +216,20 @@ mod tests {
     }
 
     #[test]
+    fn rim_fills_left_corner_then_line_then_right_corner() {
+        assert_eq!(rim_parts(0.0, 200.0, 16.0), (0.0, 0.0, 0.0));
+        assert_eq!(rim_parts(1.0, 200.0, 16.0), (1.0, 1.0, 1.0));
+        let (a, b, c) = rim_parts(0.5, 200.0, 16.0);
+        assert!(a == 1.0 && (b - 0.5).abs() < 1e-3 && c == 0.0);
+        let (a, b, _) = rim_parts(0.02, 200.0, 16.0);
+        assert!(a > 0.0 && a < 1.0 && b == 0.0);
+        // Square corners: only the line counts.
+        assert_eq!(rim_parts(0.25, 200.0, 0.0), (0.0, 0.25, 0.0));
+    }
+
+    #[test]
     fn overshoot_stays_finite() {
-        let s = island_shape(1.08, 748.0, 720.0, 280.0, 28.0, true);
+        let s = island_shape(1.08, 748.0, 720.0, 280.0, 28.0, (PILL_W, PILL_H));
         assert!(s.body.h > 280.0 && s.body.h < 310.0);
         assert!(s.body.w.is_finite());
     }

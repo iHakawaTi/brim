@@ -27,7 +27,6 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, RevokeDragDrop};
-use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject, INFINITE};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::*;
@@ -35,22 +34,26 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::core::anim::{Fade, Spring};
-use crate::core::config::{quote, set_key, Config, Island, Look, Screen, Units, DEFAULT_FILE};
+use crate::core::config::{
+    quote, set_key, Config, Island, Look, Screen, Units, DEFAULT_FILE, DEFAULT_HOTKEY,
+};
 use crate::core::hotkey::Hotkey;
 use crate::core::layout::{self, Rect};
 use crate::core::lyrics::cache_key;
 use crate::core::shelf::{Item, Shelf};
-use crate::core::theme::{parse_hex, Palette, Rgba};
+use crate::core::stats::{power_news, PowerNews};
+use crate::core::theme::{cover_light, parse_hex, vivid, Palette, Rgba};
 use crate::core::timer::Countdown;
 use crate::core::weather::Weather;
+use crate::win::art;
 use crate::win::draw::{self, AnimKey, Anims, Fonts, Hit, Opt, Painter};
 use crate::win::gfx::{Device, Shared, Surface};
 use crate::win::mixer::{self, AppVolume};
-use crate::win::pages::{self, View};
+use crate::win::pages::{self, Alert, View};
 use crate::win::shelf::{
     self as shelf_ole, DropTarget, WM_APP_SHELF_DROP, WM_APP_SHELF_HOVER, WM_APP_SHELF_LEAVE,
 };
-use crate::win::sys::{self, Stats, Volume};
+use crate::win::sys::{self, Stats, Volume, WM_APP_SPEAKER, WM_APP_VOLUME};
 use crate::win::tray;
 use crate::win::util::{data_dir, hiword, log, loword, now_ms, now_secs};
 use crate::win::web::{self, Job, LyricsState, Web, WM_APP_LYRICS, WM_APP_WEATHER};
@@ -71,6 +74,7 @@ const T_LYRIC: usize = 6;
 const T_CARET: usize = 7;
 const T_COPIED: usize = 8;
 const T_TIP: usize = 9;
+const T_ALERT: usize = 10;
 /// How long the mouse rests on a button before its tip shows.
 const TIP_DELAY_MS: u32 = 450;
 
@@ -97,8 +101,11 @@ struct App {
     fonts: Fonts,
     art: Option<ID2D1Bitmap>,
     art_version: u64,
-    album_color: Option<Rgba>,
+    /// The cover's average and most vivid colors.
+    album_color: Option<(Rgba, Rgba)>,
     pal: Palette,
+    /// The theme without the cover's tint, for mixing the light into.
+    base: Palette,
 
     worker: Worker,
     media: Media,
@@ -106,10 +113,25 @@ struct App {
     stats: Stats,
     volume: Option<Volume>,
     volume_state: Option<(f32, bool)>,
+    /// The level on screen, catching up with `volume_state`.
+    level: Spring,
+    brightness: Option<f32>,
 
     shown: Shown,
     open: Spring,
+    /// Size of the closed island: the pill, an alert, or tucked away.
+    rest_w: Spring,
+    rest_h: Spring,
+    /// Size of the island window's body, in DIPs.
+    window: (f32, f32),
+    alert: Option<Alert>,
+    /// Fades in the pill's contents when they change.
+    news: Fade,
+    /// The last song shown as news, so a pause doesn't announce it again.
+    announced: Option<String>,
     page: u8,
+    /// The rail's marker, gliding between pages.
+    rail: Spring,
     page_fade: Fade,
     via_key: bool,
     open_monitor: HMONITOR,
@@ -118,6 +140,8 @@ struct App {
 
     hits: Vec<(Rect, Hit)>,
     hovered: Option<Hit>,
+    /// Keyboard focus, moved with Tab.
+    focus: Option<Hit>,
     pressed: Option<Hit>,
     dragging: Option<Hit>,
     hold: Option<(Hit, f64)>,
@@ -125,7 +149,12 @@ struct App {
 
     keep_awake: bool,
     timer: Countdown,
-    flash_until: u64,
+    month: i8,
+    first_day: u32,
+    /// The shortcut that's registered; empty if none is.
+    hotkey: String,
+    /// Scrolling adds up here until it's enough to turn a page.
+    wheel: (f32, u64),
     fullscreen: bool,
 
     web: Web,
@@ -150,6 +179,9 @@ struct App {
     anims: Anims,
     prev_art: Option<ID2D1Bitmap>,
     art_fade: Fade,
+    /// The cover as light for the Album look, and the one it fades from.
+    light: Option<[u8; 256]>,
+    prev_light: Option<[u8; 256]>,
     page_dir: f32,
 
     dirty: bool,
@@ -191,6 +223,7 @@ pub fn run() {
             return;
         }
 
+        let first_run = !config_path().exists();
         let (cfg, problems) = load_config();
         for p in &problems {
             log(p);
@@ -274,16 +307,30 @@ pub fn run() {
             art_version: 0,
             album_color: None,
             pal,
+            base: pal,
             worker,
             media: Media::default(),
             radios: Radios::default(),
             stats: Stats::new(),
             volume: None,
             volume_state: None,
+            level: Spring::new(0.0, 900.0, 1.0),
+            brightness: None,
             shown: Shown::Hidden,
             // Nearly critically damped: quick, with no bounce.
             open: Spring::new(0.0, 420.0, 0.96),
+            // The pill is small, so it can be livelier.
+            rest_w: Spring::new(layout::HIDDEN.0, 520.0, 0.82),
+            rest_h: Spring::new(layout::HIDDEN.1, 520.0, 0.92),
+            window: (0.0, 0.0),
+            alert: None,
+            news: Fade {
+                value: 1.0,
+                target: 1.0,
+            },
+            announced: None,
             page,
+            rail: Spring::new(page as f32, 620.0, 0.9),
             page_fade: Fade {
                 value: 1.0,
                 target: 1.0,
@@ -294,13 +341,17 @@ pub fn run() {
             scale: 1.0,
             hits: Vec::new(),
             hovered: None,
+            focus: None,
             pressed: None,
             dragging: None,
             hold: None,
             tracking: false,
             keep_awake: false,
             timer: Countdown::default(),
-            flash_until: 0,
+            month: 0,
+            first_day: sys::first_day_of_week(),
+            hotkey: String::new(),
+            wheel: (0.0, 0),
             fullscreen: false,
             web,
             lyrics: LyricsState::default(),
@@ -327,6 +378,8 @@ pub fn run() {
                 value: 1.0,
                 target: 1.0,
             },
+            light: None,
+            prev_light: None,
             page_dir: 1.0,
             dirty: false,
             last_frame: now_secs(),
@@ -343,7 +396,14 @@ pub fn run() {
             a.build_strips();
             a.worker.send(Cmd::RadiosRefresh);
             a.stats.sample();
-            sys::efficiency_mode(true);
+            a.volume = Some(Volume::open(a.host));
+            a.read_volume();
+            a.sync_pill();
+            if first_run {
+                a.open_panel(true, None); // say hello
+            } else {
+                sys::efficiency_mode(true);
+            }
         });
         watch_config(host);
         let _hook = SetWinEventHook(
@@ -432,7 +492,7 @@ fn load_config() -> (Config, Vec<String>) {
     }
 }
 
-fn palette(cfg: &Config, album: Option<Rgba>) -> Palette {
+fn palette(cfg: &Config, album: Option<(Rgba, Rgba)>) -> Palette {
     let accent = parse_hex(&cfg.accent).unwrap_or(Rgba::rgb(0x5E, 0xEA, 0xD4));
     Palette::build(cfg.look, accent, album)
 }
@@ -533,17 +593,6 @@ fn cursor_monitor() -> HMONITOR {
     }
 }
 
-fn local_time() -> (u32, u32, u32, u32, u32) {
-    let t = unsafe { GetLocalTime() };
-    (
-        t.wDayOfWeek as u32,
-        t.wMonth as u32,
-        t.wDay as u32,
-        t.wHour as u32,
-        t.wMinute as u32,
-    )
-}
-
 fn set_timer(hwnd: HWND, id: usize, ms: u32) {
     unsafe {
         SetTimer(Some(hwnd), id, ms.max(1), None);
@@ -572,6 +621,11 @@ impl App {
 
     fn animating(&self) -> bool {
         !self.open.is_settled()
+            || (self.shown != Shown::Hidden
+                && !(self.rest_w.is_settled() && self.rest_h.is_settled()))
+            || (self.shown == Shown::Panel && !self.rail.is_settled())
+            || (self.shown != Shown::Hidden && !self.level.is_settled())
+            || (self.news.value - self.news.target).abs() > 0.002
             || (self.page_fade.value - self.page_fade.target).abs() > 0.002
             || self.hold.is_some()
             || (self.art_fade.value - self.art_fade.target).abs() > 0.002
@@ -629,14 +683,86 @@ impl App {
         if self.fullscreen && self.cfg.hide_on_fullscreen {
             return false;
         }
-        let flashing = now_ms() < self.flash_until;
         match self.cfg.island {
             Island::Off => false,
             Island::Always => true,
             Island::Media => {
-                (self.media.present && self.media.playing) || self.timer.is_active() || flashing
+                (self.media.present && self.media.playing)
+                    || self.timer.is_active()
+                    || self.alert.is_some()
             }
         }
+    }
+
+    /// Open the pill up for a moment to show some news.
+    fn announce(&mut self, a: Alert) {
+        let muted = !self.cfg.alerts && a != Alert::TimerDone;
+        let hidden = self.fullscreen && self.cfg.hide_on_fullscreen;
+        if muted || hidden || self.cfg.island == Island::Off || self.shown == Shown::Panel {
+            return;
+        }
+        // Don't let a song change cover up a finished timer.
+        if self.alert == Some(Alert::TimerDone) && a != Alert::TimerDone {
+            return;
+        }
+        if self.alert != Some(a) {
+            self.fade_news();
+        }
+        self.alert = Some(a);
+        set_timer(self.host, T_ALERT, a.millis() as u32);
+        self.sync_pill();
+    }
+
+    fn end_alert(&mut self) {
+        kill_timer(self.host, T_ALERT);
+        if self.alert.take().is_some() {
+            self.fade_news();
+        }
+    }
+
+    fn fade_news(&mut self) {
+        self.news = Fade {
+            value: if self.cfg.reduce_motion { 1.0 } else { 0.0 },
+            target: 1.0,
+        };
+        self.last_frame = now_secs();
+    }
+
+    /// Size the closed island should have now.
+    fn rest_size(&self) -> (f32, f32) {
+        match self.alert {
+            _ if !self.pill_wanted() => layout::HIDDEN,
+            Some(a) => a.size(),
+            None => (layout::PILL_W, layout::PILL_H),
+        }
+    }
+
+    fn set_rest(&mut self, size: (f32, f32), jump: bool) {
+        if (self.rest_w.target, self.rest_h.target) != size {
+            self.last_frame = now_secs();
+        }
+        self.rest_w.set_target(size.0);
+        self.rest_h.set_target(size.1);
+        if jump || self.cfg.reduce_motion {
+            self.rest_w.snap(size.0);
+            self.rest_h.snap(size.1);
+        }
+    }
+
+    /// Read the volume; the bar on screen glides to it.
+    fn read_volume(&mut self) {
+        self.volume_state = self.volume.as_ref().and_then(|v| v.get());
+        let level = self.volume_state.map_or(0.0, |(l, _)| l);
+        self.level.set_target(level);
+        // Under a finger or with nobody looking, no gliding.
+        if self.dragging.is_some() || self.cfg.reduce_motion || self.shown == Shown::Hidden {
+            self.level.snap(level);
+        }
+    }
+
+    fn read_brightness(&mut self) {
+        let plugged = self.stats.battery.is_none_or(|(_, p)| p);
+        self.brightness = sys::brightness(plugged);
     }
 
     fn ensure_device(&mut self) -> bool {
@@ -664,6 +790,12 @@ impl App {
 
     /// Place the island window at the top center of `mon`, at `size` DIPs.
     fn place_island(&mut self, mon: HMONITOR, size: (f32, f32)) -> bool {
+        if self.shown != Shown::Hidden {
+            // Moving the window and drawing its new frame should land in the
+            // same screen refresh, so start right after one.
+            let _ = unsafe { DwmFlush() };
+        }
+        self.window = size;
         let (r, scale) = monitor_info(mon);
         self.scale = scale;
         let (w, h) = (
@@ -719,44 +851,93 @@ impl App {
         kill_timer(self.host, T_WATCH);
         self.shown = Shown::Hidden;
         self.surface = None;
+        self.set_rest(layout::HIDDEN, true);
         set_timer(self.host, T_RELEASE, self.cfg.release_gpu_after_sec * 1000);
         sys::efficiency_mode(true);
     }
 
-    /// Show, hide or keep the pill to match what's going on. Only acts while
-    /// the panel is closed.
+    /// Show, hide or resize the pill to match what's going on. While the panel
+    /// is open this only decides what it closes into.
     fn sync_pill(&mut self) {
-        if self.shown == Shown::Panel {
-            return;
-        }
-        let want = self.pill_wanted();
+        let size = self.rest_size();
+        let want = size != layout::HIDDEN;
         match (self.shown, want) {
-            (Shown::Hidden, true) => {
-                if self.place_island(primary_monitor(), layout::pill_window_size()) {
-                    self.shown = Shown::Pill;
-                    self.open.snap(0.0);
-                    // Look again now and then for a video going fullscreen (no event for that).
-                    set_lazy_timer(self.host, T_WATCH, 4000, 1000);
+            (Shown::Panel, _) => self.set_rest(size, false),
+            (Shown::Hidden, false) => {}
+            (Shown::Pill, false) => {
+                if self.fullscreen || self.cfg.reduce_motion {
+                    self.hide_island();
+                } else {
+                    self.set_rest(size, false); // render() hides it once it's up
                 }
             }
-            (Shown::Pill, false) => self.hide_island(),
-            (Shown::Pill, true) => self.invalidate(),
-            _ => {}
+            (_, true) => {
+                let (w, h) = layout::pill_window_size(size);
+                // Room for the spring's small overshoot; trimmed when it rests.
+                let room = ((w + 12.0).max(self.window.0), (h + 4.0).max(self.window.1));
+                let fresh = self.shown == Shown::Hidden;
+                if fresh {
+                    self.set_rest(layout::HIDDEN, true);
+                    self.open.snap(0.0);
+                    self.window = (0.0, 0.0);
+                }
+                let moves = (self.rest_w.target, self.rest_h.target) != size;
+                if fresh || moves {
+                    let room = if fresh { (w + 12.0, h + 4.0) } else { room };
+                    if room != self.window && !self.place_island(primary_monitor(), room) {
+                        return;
+                    }
+                }
+                self.shown = Shown::Pill;
+                self.set_rest(size, false);
+                if fresh {
+                    self.watch_fullscreen();
+                }
+            }
         }
         self.sync_tick();
+        self.invalidate();
     }
 
-    /// The one-second tick runs only while it has something to show.
+    /// Look again now and then for a video going fullscreen (no event for that).
+    /// Only when the pill appears: setting the timer again would restart it.
+    fn watch_fullscreen(&self) {
+        set_lazy_timer(self.host, T_WATCH, 4000, 1000);
+    }
+
+    /// The pill stopped moving: fit the window to it, or put it away.
+    fn settle_pill(&mut self) {
+        let size = (self.rest_w.target, self.rest_h.target);
+        if size == layout::HIDDEN {
+            self.hide_island();
+        } else if self.window != layout::pill_window_size(size) {
+            self.place_island(primary_monitor(), layout::pill_window_size(size));
+        }
+    }
+
+    /// Wake up only when something on screen is due to change: every second for
+    /// the open panel or a running timer, every few pixels of a song's progress,
+    /// or at the next minute for the clock.
     fn sync_tick(&self) {
-        let need = self.shown == Shown::Panel
-            || (self.shown == Shown::Pill
-                && (self.timer.is_active()
-                    || self.flash_until != 0
-                    || self.cfg.island == Island::Always));
-        if need {
-            set_lazy_timer(self.host, T_TICK, 1000, 50);
-        } else {
-            kill_timer(self.host, T_TICK);
+        let now = now_ms();
+        let due = match self.shown {
+            Shown::Panel => Some(1000),
+            _ if self.timer.is_running() => Some(if self.shown == Shown::Pill {
+                1000
+            } else {
+                self.timer.remaining_ms(now) as u32 + 20
+            }),
+            Shown::Hidden => None,
+            Shown::Pill if self.media.present => (self.media.playing && self.media.length > 0.0)
+                .then(|| {
+                    let per_px = self.media.length * 1000.0 / layout::PILL_W as f64;
+                    (per_px * 3.0).clamp(1000.0, 30_000.0) as u32
+                }),
+            Shown::Pill => Some((60 - sys::local_time().second.min(59)) * 1000 + 50),
+        };
+        match due {
+            Some(ms) => set_lazy_timer(self.host, T_TICK, ms, 50 + ms / 20),
+            None => kill_timer(self.host, T_TICK),
         }
     }
 
@@ -777,14 +958,19 @@ impl App {
             }
             if self.shown == Shown::Hidden {
                 self.open.snap(0.0);
+                self.set_rest(layout::HIDDEN, true);
             }
+            self.end_alert();
             if self.shown != Shown::Panel {
                 // Fresh numbers right away, not a second later.
-                self.volume = Some(Volume::open());
-                self.volume_state = self.volume.as_ref().and_then(|v| v.get());
+                self.read_volume();
                 self.stats.sample();
+                self.read_brightness();
+                self.month = 0;
+                self.first_day = sys::first_day_of_week();
                 self.worker.send(Cmd::RadiosRefresh);
                 self.page = pages::page_index(&self.cfg.start_page);
+                self.rail.snap(self.page as f32);
                 self.maybe_fetch_weather();
                 self.on_page_shown();
                 self.page_fade = Fade {
@@ -809,8 +995,7 @@ impl App {
                 let _ = SetFocus(Some(self.island));
             }
         }
-        self.sync_tick();
-        self.invalidate();
+        self.sync_pill();
     }
 
     fn close_panel(&mut self) {
@@ -828,7 +1013,8 @@ impl App {
                 let _ = ReleaseCapture();
             }
         }
-        self.pressed = None;
+        self.release_press();
+        self.focus = None;
         self.commit_edit(true);
         if self.via_key {
             self.via_key = false;
@@ -840,19 +1026,29 @@ impl App {
 
     /// Called once the close animation has settled.
     fn finish_close(&mut self) {
-        self.shown = Shown::Hidden;
-        self.volume = None;
         self.hovered = None;
         self.apps.clear();
         self.anims.retain(|k, _| matches!(k, AnimKey::Switch(_)));
         kill_timer(self.host, T_LYRIC);
-        if self.pill_wanted() {
-            // Shrink to the pill (and move back to the main screen if needed).
+        if !self.pill_wanted() {
+            self.hide_island();
+            self.sync_tick();
+            return;
+        }
+        // Shrink the window to the pill; it lives on the main screen.
+        let pill = (layout::PILL_W, layout::PILL_H);
+        let main = primary_monitor();
+        if self.place_island(main, layout::pill_window_size(pill)) {
+            self.shown = Shown::Pill;
+            self.watch_fullscreen();
+            sys::efficiency_mode(true);
+            if self.open_monitor != main {
+                self.set_rest(layout::HIDDEN, true);
+            }
             self.sync_pill();
         } else {
             self.hide_island();
         }
-        self.sync_tick();
     }
 
     fn set_activatable(&self, on: bool) {
@@ -868,24 +1064,26 @@ impl App {
         unsafe {
             let _ = UnregisterHotKey(Some(self.host), HOTKEY_ID);
         }
-        if self.cfg.hotkey.eq_ignore_ascii_case("off") {
+        self.hotkey.clear();
+        let wanted = self.cfg.hotkey.clone();
+        if wanted.eq_ignore_ascii_case("off") {
             return;
         }
-        if let Ok(h) = Hotkey::parse(&self.cfg.hotkey) {
-            let ok = unsafe {
-                RegisterHotKey(
-                    Some(self.host),
-                    HOTKEY_ID,
-                    HOT_KEY_MODIFIERS(h.modifiers) | MOD_NOREPEAT,
-                    h.vk,
-                )
-            };
-            if ok.is_err() {
-                log(&format!(
-                    "{} is taken by another app; pick another hotkey in config.toml",
-                    self.cfg.hotkey
-                ));
+        let mut tries = vec![wanted.as_str()];
+        // The default before 1.0, which Windows 11 keeps for switching HDR.
+        if wanted.eq_ignore_ascii_case("Win+Alt+B") {
+            tries.push(DEFAULT_HOTKEY);
+        }
+        for key in tries {
+            let Ok(h) = Hotkey::parse(key) else { continue };
+            let mods = HOT_KEY_MODIFIERS(h.modifiers) | MOD_NOREPEAT;
+            if unsafe { RegisterHotKey(Some(self.host), HOTKEY_ID, mods, h.vk) }.is_ok() {
+                self.hotkey = key.to_string();
+                return;
             }
+            log(&format!(
+                "{key} is taken by Windows or another app; pick another hotkey in config.toml"
+            ));
         }
     }
 
@@ -1001,8 +1199,12 @@ impl App {
             Hit::Volume => {
                 if let Some(vol) = &self.volume {
                     vol.set(v);
-                    self.volume_state = vol.get();
                 }
+                self.read_volume();
+            }
+            Hit::Brightness => {
+                sys::set_brightness(v);
+                self.brightness = Some(v);
             }
             Hit::AppVolume(i) => {
                 if let Some(a) = self.apps.get_mut(i as usize) {
@@ -1024,7 +1226,7 @@ impl App {
     fn activate(&mut self, h: Hit) {
         match h {
             Hit::Page(i) => self.set_page(i),
-            Hit::Cover => self.set_page(1),
+            Hit::Cover => self.set_page(pages::MEDIA),
             Hit::PlayPause => {
                 let now = sys::filetime_now();
                 self.media.position = self.media.position_now(now);
@@ -1037,8 +1239,8 @@ impl App {
             Hit::Mute => {
                 if let Some(v) = &self.volume {
                     v.toggle_mute();
-                    self.volume_state = v.get();
                 }
+                self.read_volume();
             }
             Hit::Wifi | Hit::Bluetooth => {
                 let wifi = h == Hit::Wifi;
@@ -1062,9 +1264,21 @@ impl App {
                 }
             }
             Hit::Timer => {
-                self.timer.add_minutes(now_ms(), 5);
-                self.sync_tick();
+                self.set_page(pages::TIME);
             }
+            Hit::TimerAdd(n) => {
+                self.timer.add_minutes(now_ms(), n as u64);
+                self.sync_pill();
+            }
+            Hit::TimerPause => {
+                self.timer.toggle_pause(now_ms());
+                self.sync_pill();
+            }
+            Hit::TimerClear => {
+                self.timer.clear();
+                self.sync_pill();
+            }
+            Hit::Month(m) => self.month = m,
             Hit::Lock => {
                 self.close_now();
                 sys::lock();
@@ -1140,6 +1354,7 @@ impl App {
             | Hit::Shutdown
             | Hit::Seek
             | Hit::Volume
+            | Hit::Brightness
             | Hit::AppVolume(_) => {}
         }
         self.invalidate();
@@ -1173,11 +1388,93 @@ impl App {
                 value: if self.cfg.reduce_motion { 1.0 } else { 0.0 },
                 target: 1.0,
             };
+            self.rail.set_target(i as f32);
+            if self.cfg.reduce_motion {
+                self.rail.snap(i as f32);
+            }
             self.last_frame = now_secs();
+            self.focus = None;
             self.commit_edit(false);
         }
         self.on_page_shown();
         self.invalidate();
+    }
+
+    /// Pages turned from the keyboard change at once: the hands already know
+    /// where they're going.
+    fn jump_to_page(&mut self, i: u8) {
+        self.set_page(i);
+        self.page_fade.value = 1.0;
+        self.rail.snap(self.page as f32);
+    }
+
+    /// Move the keyboard focus through the page's buttons.
+    fn move_focus(&mut self, back: bool) {
+        let mut all: Vec<Hit> = Vec::new();
+        for (_, h) in &self.hits {
+            let skip = matches!(
+                h,
+                Hit::Page(_) | Hit::LyricLine(_) | Hit::ShelfRemove(_) | Hit::Pill
+            );
+            if !skip && !all.contains(h) {
+                all.push(*h);
+            }
+        }
+        if all.is_empty() {
+            return;
+        }
+        let n = all.len();
+        let at = self.focus.and_then(|f| all.iter().position(|h| *h == f));
+        let next = match (at, back) {
+            (Some(i), false) => (i + 1) % n,
+            (Some(i), true) => (i + n - 1) % n,
+            (None, false) => 0,
+            (None, true) => n - 1,
+        };
+        self.focus = Some(all[next]);
+        self.invalidate();
+    }
+
+    /// Move a slider by a fraction of its length (scroll wheel, arrow keys).
+    fn nudge(&mut self, h: Hit, by: f32) {
+        match h {
+            Hit::Volume | Hit::Mute => {
+                if let (Some(vol), Some((v, _))) = (&self.volume, self.volume_state) {
+                    vol.set(v + by);
+                }
+                self.read_volume();
+            }
+            Hit::Brightness => {
+                if let Some(b) = self.brightness {
+                    let v = (b + by).clamp(0.0, 1.0);
+                    sys::set_brightness(v);
+                    self.brightness = Some(v);
+                }
+            }
+            Hit::AppVolume(i) | Hit::AppMute(i) => {
+                if let Some(a) = self.apps.get_mut(i as usize) {
+                    a.set(a.level + by);
+                    a.refresh();
+                }
+            }
+            Hit::Seek if self.media.length > 0.0 => {
+                let now = sys::filetime_now();
+                let to = self.media.position_now(now) + by as f64 * self.media.length;
+                self.media.position = to.clamp(0.0, self.media.length);
+                self.media.position_at = now;
+                self.worker.send(Cmd::Seek(self.media.position));
+            }
+            _ => {}
+        }
+        self.last_frame = now_secs();
+        self.invalidate();
+    }
+
+    fn release_press(&mut self) {
+        if let Some(h) = self.pressed.take() {
+            self.animate(AnimKey::Press(h), 0.0);
+            self.last_frame = now_secs();
+        }
     }
 
     /// Work that only happens while a page is on screen.
@@ -1205,7 +1502,7 @@ impl App {
 
     /// Back from dragging a shelf item out: the mouse may be anywhere now.
     fn after_drag(&mut self) {
-        self.pressed = None;
+        self.release_press();
         self.tracking = false;
         self.set_hovered(None);
         if self.shown == Shown::Panel && !self.via_key {
@@ -1272,6 +1569,9 @@ impl App {
                     let _ = std::fs::remove_file(shelf_path());
                 }
             }
+            Opt::Alerts => {
+                self.save_setting("alerts", if self.cfg.alerts { "false" } else { "true" })
+            }
             Opt::Autostart => {
                 sys::set_autostart(!self.autostart);
                 self.autostart = sys::autostart_enabled();
@@ -1292,6 +1592,7 @@ impl App {
                 self.cfg.temperature_unit == Units::Fahrenheit,
             ),
             (Opt::ShelfKeep, self.cfg.shelf_keep),
+            (Opt::Alerts, self.cfg.alerts),
         ];
         for (o, on) in states {
             let key = AnimKey::Switch(o);
@@ -1357,6 +1658,7 @@ impl App {
             || cfg.temperature_unit != self.cfg.temperature_unit;
         self.cfg = cfg;
         self.pal = palette(&self.cfg, self.album_color);
+        self.base = palette(&self.cfg, None);
         if hotkey_changed {
             self.register_hotkey();
         }
@@ -1521,11 +1823,12 @@ impl App {
                 if let Some(Hit::ShelfItem(i)) = self.pressed {
                     let (px, py) = self.press_pos;
                     if (x - px).abs() + (y - py).abs() > 6.0 {
-                        self.pressed = None;
+                        self.release_press();
                         return (Some(LRESULT(0)), After::DragOut(i as usize));
                     }
                 }
                 let h = self.hit_at(x, y);
+                self.focus = None;
                 if h != self.hovered {
                     self.set_hovered(h);
                     if self.hold.map(|(k, _)| Some(k) != h).unwrap_or(false) {
@@ -1539,6 +1842,7 @@ impl App {
                 done
             }
             WM_MOUSELEAVE => {
+                self.release_press();
                 self.tracking = false;
                 self.set_hovered(None);
                 self.hold = None;
@@ -1560,6 +1864,10 @@ impl App {
                 self.pressed = h;
                 self.press_pos = (x, y);
                 if let Some(h) = h {
+                    if !h.is_slider() {
+                        self.animate(AnimKey::Press(h), 1.0);
+                        self.last_frame = now_secs();
+                    }
                     if h.needs_hold() {
                         self.hold = Some((h, now_secs()));
                         self.last_frame = now_secs();
@@ -1581,16 +1889,18 @@ impl App {
                         let _ = ReleaseCapture();
                     }
                     self.pressed = None;
+                    self.invalidate();
                     return done;
                 }
                 self.hold = None;
                 let h = self.hit_at(x, y);
+                let pressed = self.pressed;
+                self.release_press();
                 if let Some(hit) = h {
-                    if Some(hit) == self.pressed {
+                    if Some(hit) == pressed {
                         self.activate(hit);
                     }
                 }
-                self.pressed = None;
                 self.invalidate();
                 done
             }
@@ -1602,8 +1912,7 @@ impl App {
                     } else {
                         self.timer.clear();
                     }
-                    self.sync_tick();
-                    self.invalidate();
+                    self.sync_pill();
                 }
                 done
             }
@@ -1619,17 +1928,34 @@ impl App {
                 let s = self.scale.max(0.5);
                 let (x, y) = (pt.x as f32 / s, pt.y as f32 / s);
                 match self.hit_at(x, y) {
-                    Some(Hit::Volume) | Some(Hit::Mute) => {
-                        if let (Some(vol), Some((v, _))) = (&self.volume, self.volume_state) {
-                            vol.set(v + delta * 0.02);
-                            self.volume_state = vol.get();
-                        }
+                    Some(
+                        h @ (Hit::Volume
+                        | Hit::Mute
+                        | Hit::Brightness
+                        | Hit::AppVolume(_)
+                        | Hit::AppMute(_)),
+                    ) => self.nudge(h, delta * 0.02),
+                    // Over the pill, the wheel is a volume knob.
+                    Some(Hit::Pill) => {
+                        kill_timer(self.host, T_OPEN);
+                        self.nudge(Hit::Volume, delta * 0.02);
+                        self.announce(Alert::Volume);
                     }
                     _ if self.shown == Shown::Panel => {
-                        let n = pages::PAGES.len() as i32;
-                        let step = if delta > 0.0 { -1 } else { 1 };
-                        let next = (self.page as i32 + step).rem_euclid(n);
-                        self.set_page(next as u8);
+                        // Touchpads send many small steps: add them up to one
+                        // page, then wait a moment before turning another.
+                        let now = now_ms();
+                        if now.saturating_sub(self.wheel.1) > 400 {
+                            self.wheel.0 = 0.0;
+                        }
+                        self.wheel.0 += delta;
+                        if self.wheel.0.abs() >= 1.0 {
+                            let n = pages::PAGES.len() as i32;
+                            let step = if self.wheel.0 > 0.0 { -1 } else { 1 };
+                            self.set_page((self.page as i32 + step).rem_euclid(n) as u8);
+                            self.wheel.0 = 0.0;
+                        }
+                        self.wheel.1 = now;
                     }
                     _ => {}
                 }
@@ -1661,17 +1987,45 @@ impl App {
             WM_KEYDOWN => {
                 let n = pages::PAGES.len() as u8;
                 let k = VIRTUAL_KEY(wp.0 as u16);
-                if k == VK_ESCAPE {
-                    self.close_panel();
-                } else if k == VK_LEFT || k == VK_UP {
-                    self.set_page((self.page + n - 1) % n);
-                } else if k == VK_RIGHT || k == VK_DOWN {
-                    self.set_page((self.page + 1) % n);
-                } else if k == VK_SPACE {
-                    self.activate(Hit::PlayPause);
-                } else if (b'1' as u16..=b'4' as u16).contains(&k.0) {
-                    self.set_page((k.0 - b'1' as u16) as u8);
+                let slider = self.focus.filter(|f| f.is_slider());
+                match k {
+                    VK_ESCAPE if self.focus.is_some() => self.focus = None,
+                    VK_ESCAPE => self.close_panel(),
+                    VK_TAB => {
+                        let back = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                        self.move_focus(back);
+                    }
+                    VK_RETURN | VK_SPACE if self.focus.is_some() => {
+                        let h = self.focus.unwrap_or(Hit::PlayPause);
+                        if !h.needs_hold() {
+                            self.activate(h);
+                        } else if self.hold.is_none() {
+                            self.hold = Some((h, now_secs()));
+                            self.last_frame = now_secs();
+                        }
+                    }
+                    VK_SPACE => self.activate(Hit::PlayPause),
+                    VK_LEFT | VK_DOWN if slider.is_some() => {
+                        self.nudge(slider.unwrap_or(Hit::Volume), -0.05)
+                    }
+                    VK_RIGHT | VK_UP if slider.is_some() => {
+                        self.nudge(slider.unwrap_or(Hit::Volume), 0.05)
+                    }
+                    VK_LEFT | VK_UP => self.jump_to_page((self.page + n - 1) % n),
+                    VK_RIGHT | VK_DOWN => self.jump_to_page((self.page + 1) % n),
+                    _ => {
+                        let i = k.0.wrapping_sub(b'1' as u16);
+                        if i < n as u16 {
+                            self.jump_to_page(i as u8);
+                        }
+                    }
                 }
+                self.invalidate();
+                done
+            }
+            WM_KEYUP => {
+                self.hold = None; // let go of a held button
+                self.invalidate();
                 done
             }
             WM_ACTIVATE => {
@@ -1719,6 +2073,10 @@ impl App {
                         }
                     }
                     T_TICK => self.tick(),
+                    T_ALERT => {
+                        self.end_alert();
+                        self.sync_pill();
+                    }
                     T_LYRIC => {
                         kill_timer(self.host, T_LYRIC);
                         self.last_frame = now_secs();
@@ -1779,6 +2137,7 @@ impl App {
                 let jumped =
                     (snap.position - self.media.position_now(sys::filetime_now())).abs() > 2.0;
                 self.media = snap;
+                self.announce_song();
                 self.request_lyrics();
                 if jumped {
                     self.snap_lyrics();
@@ -1786,6 +2145,35 @@ impl App {
                 self.sync_pill();
                 self.invalidate();
                 done
+            }
+            WM_APP_VOLUME => {
+                let before = self.volume_state;
+                self.read_volume();
+                if wp.0 == 0 && self.volume_state != before && self.volume_state.is_some() {
+                    self.announce(Alert::Volume);
+                }
+                self.last_frame = now_secs();
+                self.invalidate();
+                done
+            }
+            WM_APP_SPEAKER => {
+                if let Some(v) = &mut self.volume {
+                    v.follow_speaker();
+                }
+                self.read_volume();
+                self.invalidate();
+                done
+            }
+            WM_POWERBROADCAST => {
+                let before = self.stats.battery;
+                self.stats.sample_battery();
+                match power_news(before, self.stats.battery) {
+                    Some(PowerNews::PluggedIn) => self.announce(Alert::Charging),
+                    Some(PowerNews::Unplugged) => self.announce(Alert::Unplugged),
+                    Some(PowerNews::Low) => self.announce(Alert::LowBattery),
+                    None => {}
+                }
+                (Some(LRESULT(1)), After::Nothing)
             }
             WM_APP_RADIO => {
                 self.radios = self.worker.radios.lock().map(|r| *r).unwrap_or_default();
@@ -1860,7 +2248,7 @@ impl App {
             WM_DISPLAYCHANGE | WM_DPICHANGED => {
                 self.build_strips();
                 if self.shown == Shown::Pill {
-                    self.shown = Shown::Hidden;
+                    self.hide_island();
                     self.sync_pill();
                 }
                 (None, After::Nothing)
@@ -1901,24 +2289,56 @@ impl App {
             unsafe {
                 let _ = MessageBeep(MB_ICONASTERISK);
             }
-            self.flash_until = now + 8000;
-            self.sync_pill();
+            self.announce(Alert::TimerDone);
         }
         if self.shown == Shown::Panel {
             self.stats.sample();
-            if self.page == pages::SOUND && self.dragging.is_none() {
-                self.apps = mixer::list(5);
-            }
-            if let Some(v) = &self.volume {
-                self.volume_state = v.get(); // picks up the keyboard's volume keys
+            if self.dragging.is_none() {
+                self.read_brightness(); // picks up the keyboard's keys
+                if self.page == pages::SOUND {
+                    self.apps = mixer::list(5);
+                }
             }
         }
-        if self.flash_until != 0 && now >= self.flash_until {
-            self.flash_until = 0;
-            self.sync_pill();
+        self.sync_pill();
+    }
+
+    /// A new song started: show it. Not for whatever was on when Brim started.
+    fn announce_song(&mut self) {
+        if !self.media.playing || self.media.title.is_empty() {
+            // Nothing on at startup: the first song to come is news.
+            self.announced.get_or_insert_default();
+            return;
         }
-        self.sync_tick();
-        self.invalidate();
+        let key = format!("{}\u{1}{}", self.media.artist, self.media.title);
+        if self.announced.as_ref() == Some(&key) {
+            return;
+        }
+        if self.announced.replace(key).is_some() {
+            self.announce(Alert::Track);
+        }
+    }
+
+    /// What the rim shows: the timer if there is one, else the song's position.
+    fn rim(&self) -> Option<(f32, Rgba)> {
+        if self.timer.is_active() {
+            let c = if self.timer.is_running() {
+                self.pal.accent
+            } else {
+                self.pal.dim
+            };
+            return Some((self.timer.fraction_left(now_ms()), c));
+        }
+        let m = &self.media;
+        (m.present && m.length > 0.0).then(|| {
+            let f = m.position_now(sys::filetime_now()) / m.length;
+            let c = if m.playing {
+                self.pal.accent
+            } else {
+                self.pal.dim
+            };
+            (f as f32, c)
+        })
     }
 
     // ---------- drawing ----------
@@ -1931,11 +2351,19 @@ impl App {
         self.page_fade.step(dt, 0.3);
         self.art_fade.step(dt, 0.16);
         self.tip.step(dt, 0.3);
+        self.news.step(dt, 0.22);
+        self.rest_w.step(dt);
+        self.rest_h.step(dt);
+        self.rail.step(dt);
+        self.level.step(dt);
         if self.art_fade.value >= 1.0 {
             self.prev_art = None;
+            self.prev_light = None;
         }
-        for f in self.anims.values_mut() {
-            f.step(dt, 0.35);
+        for (k, f) in self.anims.iter_mut() {
+            // Pressing answers at once; letting go and hovering ease.
+            let press = matches!(k, AnimKey::Press(_)) && f.target > 0.0;
+            f.step(dt, if press { 0.6 } else { 0.35 });
         }
         // Forget hover fades that have gone back to zero.
         self.anims
@@ -1963,6 +2391,9 @@ impl App {
         if self.shown == Shown::Panel && self.open.target == 0.0 && self.open.is_settled() {
             self.finish_close();
         }
+        if self.shown == Shown::Pill && self.rest_w.is_settled() && self.rest_h.is_settled() {
+            self.settle_pill();
+        }
         if self.surface.is_none() || self.device.is_none() {
             self.dirty = false;
             return;
@@ -1978,16 +2409,18 @@ impl App {
                 self.art.take()
             };
             self.art = None;
+            self.prev_light = self.light.take().filter(|_| !self.cfg.reduce_motion);
             self.art_fade = Fade {
                 value: if self.prev_art.is_some() { 0.0 } else { 1.0 },
                 target: 1.0,
             };
             let mut album = None;
             if let (Some(bytes), Some(s)) = (self.media.art.clone(), self.surface.as_ref()) {
-                match crate::win::art::decode(&self.shared, &s.dc, &bytes) {
-                    Ok((bmp, avg)) => {
+                match art::decode(&self.shared, &s.dc, &bytes) {
+                    Ok((bmp, mini)) => {
                         self.art = Some(bmp);
-                        album = avg;
+                        album = mini.map(|m| (art::average_bgra(&m), vivid(&m)));
+                        self.light = mini;
                     }
                     Err(e) => log(&format!("cover art could not be decoded: {e}")),
                 }
@@ -1998,11 +2431,9 @@ impl App {
             }
         }
 
-        let local = local_time();
+        let local = sys::local_time();
         let now = now_ms();
         let position = self.media.position_now(sys::filetime_now());
-        let pill_visible =
-            self.shown == Shown::Pill || (self.shown == Shown::Panel && self.pill_wanted());
         let (dc, factory, ww) = {
             let s = self.surface.as_ref().unwrap();
             (
@@ -2017,9 +2448,10 @@ impl App {
             self.cfg.panel_width,
             self.cfg.panel_height,
             self.cfg.corner_radius,
-            pill_visible,
+            (self.rest_w.value, self.rest_h.value),
         );
-        let flashing = now < self.flash_until;
+        let rim = self.rim();
+        let lights = [(self.prev_light, 1.0), (self.light, self.art_fade.value)];
 
         let ok = unsafe {
             dc.BeginDraw();
@@ -2039,8 +2471,31 @@ impl App {
                             Some(g) => dc.FillGeometry(&geo, &g, None),
                             None => dc.FillGeometry(&geo, &brush, None),
                         }
+                        // Album: the cover lights the open panel from the top edge.
+                        if self.cfg.look == Look::Album && shape.content_alpha > 0.0 {
+                            for (px, a) in lights {
+                                let Some(px) = px else { continue };
+                                let (bg, bg2) = (self.base.bg, self.base.bg2);
+                                let lit = cover_light(&px, bg, bg2, self.pal.text);
+                                if let Ok(b) = art::light_brush(&dc, &lit, shape.body) {
+                                    b.SetOpacity(a * shape.content_alpha);
+                                    dc.FillGeometry(&geo, &b, None);
+                                }
+                            }
+                        }
                         brush.SetColor(&draw::color(self.pal.outline));
                         dc.DrawGeometry(&geo, &brush, 1.0, None);
+                    }
+                    if let Some((f, c)) = rim {
+                        let a = layout::rim_alpha(shape.body.h);
+                        let track = self.pal.text.with_alpha(0.10 * a);
+                        for (f, c) in [(1.0, track), (f, c.with_alpha(a))] {
+                            let (body, corner) = (shape.body, shape.corner);
+                            if let Some(g) = draw::rim_geometry(&factory, body, corner, f, 1.0) {
+                                brush.SetColor(&draw::color(c));
+                                dc.DrawGeometry(&g, &brush, 2.0, None);
+                            }
+                        }
                     }
                     self.hits.clear();
                     let view = View {
@@ -2050,7 +2505,8 @@ impl App {
                         art_fade: self.art_fade.value,
                         position,
                         stats: &self.stats,
-                        volume: self.volume_state,
+                        volume: self.volume_state.map(|(_, m)| (self.level.value, m)),
+                        brightness: self.brightness,
                         radios: self.radios,
                         keep_awake: self.keep_awake,
                         timer: &self.timer,
@@ -2058,6 +2514,9 @@ impl App {
                         hold: hold_view,
                         cfg: &self.cfg,
                         local,
+                        month: self.month,
+                        first_day: self.first_day,
+                        hotkey: &self.hotkey,
                         weather: self.weather.as_ref(),
                         lyrics: self.lyrics.lyrics.as_deref(),
                         lyrics_loading: self.lyrics.loading,
@@ -2079,26 +2538,12 @@ impl App {
                         brush,
                         hits: &mut self.hits,
                         hovered: self.hovered,
-                        pressed: self.pressed,
                         anims: &self.anims,
                         alpha: 1.0,
                     };
                     if shape.pill_alpha > 0.01 {
-                        p.alpha = shape.pill_alpha;
-                        if flashing {
-                            let accent = p.pal.accent;
-                            p.text(
-                                "Time's up",
-                                shape.body,
-                                13.0,
-                                draw::Weight::Bold,
-                                accent,
-                                draw::Align::Center,
-                            );
-                            p.hit(shape.body, Hit::Pill);
-                        } else {
-                            pages::draw_pill(&mut p, shape.body, &view);
-                        }
+                        p.alpha = shape.pill_alpha * self.news.value;
+                        pages::draw_pill(&mut p, shape.body, self.alert, &view);
                     }
                     if shape.content_alpha > 0.01 {
                         p.alpha = shape.content_alpha;
@@ -2113,7 +2558,7 @@ impl App {
                             y: lay.rail.y + shift,
                             ..lay.rail
                         };
-                        pages::draw_rail(&mut p, rail, self.page);
+                        pages::draw_rail(&mut p, rail, self.page, self.rail.value);
                         p.alpha = shape.content_alpha * self.page_fade.value;
                         // New pages slide in from the side they come from.
                         let slide = (1.0 - self.page_fade.value) * 8.0 * self.page_dir;
@@ -2124,6 +2569,7 @@ impl App {
                         };
                         pages::draw_page(&mut p, content, self.page, &view);
                         p.alpha = shape.content_alpha;
+                        p.focus_ring(self.focus);
                         if self.dragging.is_none() && self.hold.is_none() {
                             pages::draw_tooltip(
                                 &mut p,
@@ -2156,7 +2602,8 @@ impl App {
                     );
                 }
                 Shown::Pill => {
-                    self.place_island(primary_monitor(), layout::pill_window_size());
+                    let size = self.window;
+                    self.place_island(primary_monitor(), size);
                 }
                 Shown::Hidden => {}
             }
@@ -2164,7 +2611,7 @@ impl App {
     }
 }
 
-/// A still top-to-bottom gradient for themes that have one (Aurora). Costs
+/// A still top-to-bottom gradient. Costs
 /// the same to fill as a solid color and never animates.
 fn gradient(
     dc: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext,

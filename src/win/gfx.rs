@@ -96,8 +96,11 @@ impl Device {
 pub struct Shared {
     pub dwrite: IDWriteFactory,
     pub wic: IWICImagingFactory,
-    pub text_font: &'static str,
+    /// Windows 11's Segoe UI Variable, which has a cut for each range of sizes.
+    variable_font: bool,
     pub icon_font: &'static str,
+    /// Equal-width digits.
+    pub figures: IDWriteTypography,
 }
 
 impl Shared {
@@ -118,22 +121,35 @@ impl Shared {
                 coll.FindFamilyName(&h, &mut idx, &mut exists).is_ok() && exists.as_bool()
             };
             // Windows 11 ships the variable Segoe UI and Fluent icons; Windows 10 has the older pair.
-            let text_font = if has("Segoe UI Variable Text") {
-                "Segoe UI Variable Text"
-            } else {
-                "Segoe UI"
-            };
+            let variable_font = has("Segoe UI Variable Text");
             let icon_font = if has("Segoe Fluent Icons") {
                 "Segoe Fluent Icons"
             } else {
                 "Segoe MDL2 Assets"
             };
+            let figures = dwrite.CreateTypography()?;
+            figures.AddFontFeature(DWRITE_FONT_FEATURE {
+                nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+                parameter: 1,
+            })?;
             Ok(Shared {
                 dwrite,
                 wic,
-                text_font,
+                variable_font,
                 icon_font,
+                figures,
             })
+        }
+    }
+
+    /// The right cut of the interface font for a size: drawn finer and tighter
+    /// when large, wider and sturdier when small.
+    pub fn text_font(&self, size: f32) -> &'static str {
+        match size {
+            _ if !self.variable_font => "Segoe UI",
+            s if s >= 18.0 => "Segoe UI Variable Display",
+            s if s <= 11.0 => "Segoe UI Variable Small",
+            _ => "Segoe UI Variable Text",
         }
     }
 }

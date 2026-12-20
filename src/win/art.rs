@@ -1,22 +1,25 @@
 //! Decoding cover art: bytes from the media worker into a Direct2D bitmap,
-//! plus the cover's average color for the album look.
+//! plus the 8x8 miniature the album look takes its color and light from.
 
 use windows::core::Result;
-use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap, ID2D1DeviceContext};
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::*;
 
+use crate::core::layout::Rect;
 use crate::core::theme::Rgba;
 use crate::win::gfx::Shared;
 
-/// Covers are drawn at most ~200 DIPs; decoding at 256px keeps memory tiny
+/// Covers are drawn at most ~300 DIPs; decoding at 320px keeps memory tiny
 /// even when an app hands over a 3000px image.
-const MAX_SIDE: u32 = 256;
+const MAX_SIDE: u32 = 320;
 
 pub fn decode(
     shared: &Shared,
     dc: &ID2D1DeviceContext,
     bytes: &[u8],
-) -> Result<(ID2D1Bitmap, Option<Rgba>)> {
+) -> Result<(ID2D1Bitmap, Option<[u8; 256]>)> {
     unsafe {
         let stream = shared.wic.CreateStream()?;
         stream.InitializeFromMemory(bytes)?;
@@ -44,19 +47,20 @@ pub fn decode(
             0.0,
             WICBitmapPaletteTypeMedianCut,
         )?;
-        let avg = average(shared, &conv).ok();
+        let mini = miniature(shared, &conv).ok();
         let bmp = dc.CreateBitmapFromWicBitmap(&conv, None)?;
-        Ok((bmp.into(), avg))
+        Ok((bmp.into(), mini))
     }
 }
 
-fn average(shared: &Shared, src: &IWICFormatConverter) -> Result<Rgba> {
+/// The cover as 8x8 BGRA pixels.
+fn miniature(shared: &Shared, src: &IWICFormatConverter) -> Result<[u8; 256]> {
     unsafe {
         let small = shared.wic.CreateBitmapScaler()?;
         small.Initialize(src, 8, 8, WICBitmapInterpolationModeFant)?;
-        let mut px = [0u8; 8 * 8 * 4];
+        let mut px = [0u8; 256];
         small.CopyPixels(std::ptr::null(), 8 * 4, &mut px)?;
-        Ok(average_bgra(&px))
+        Ok(px)
     }
 }
 
@@ -79,4 +83,42 @@ pub fn average_bgra(px: &[u8]) -> Rgba {
         return Rgba::rgb(40, 40, 48);
     }
     Rgba::rgb((r / n) as u8, (g / n) as u8, (b / n) as u8)
+}
+
+/// A brush that paints 8x8 colors smoothly across `body`.
+pub fn light_brush(dc: &ID2D1DeviceContext, px: &[u8; 256], body: Rect) -> Result<ID2D1Brush> {
+    unsafe {
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        let size = D2D_SIZE_U {
+            width: 8,
+            height: 8,
+        };
+        let bmp = dc.CreateBitmap(size, Some(px.as_ptr() as *const _), 32, &props)?;
+        let brush = dc.CreateBitmapBrush(
+            &bmp,
+            Some(&D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_CUBIC,
+            }),
+            None,
+        )?;
+        brush.SetTransform(&windows_numerics::Matrix3x2 {
+            M11: body.w / 8.0,
+            M12: 0.0,
+            M21: 0.0,
+            M22: body.h / 8.0,
+            M31: body.x,
+            M32: body.y,
+        });
+        Ok(brush.into())
+    }
 }

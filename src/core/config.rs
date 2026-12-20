@@ -130,6 +130,7 @@ pub struct Config {
     pub weather_city: String,
     pub temperature_unit: Units,
     pub shelf_keep: bool,
+    pub alerts: bool,
 }
 
 impl Default for Config {
@@ -141,7 +142,7 @@ impl Default for Config {
             hover_width: 220.0,
             hover_delay_ms: 90,
             close_delay_ms: 380,
-            hotkey: "Win+Alt+B".into(),
+            hotkey: DEFAULT_HOTKEY.into(),
             island: Island::Media,
             look: Look::Album,
             accent: "#8BD3C7".into(),
@@ -155,9 +156,13 @@ impl Default for Config {
             weather_city: String::new(),
             temperature_unit: Units::Celsius,
             shelf_keep: false,
+            alerts: true,
         }
     }
 }
+
+/// E for edge. Not Win+Alt+B: Windows 11 uses that to switch HDR on and off.
+pub const DEFAULT_HOTKEY: &str = "Win+Alt+E";
 
 /// Limits that keep a typo from producing an unusable panel.
 impl Config {
@@ -187,7 +192,7 @@ impl Config {
     /// show the user (never an error: a bad file means defaults).
     pub fn from_toml(text: &str) -> (Config, Vec<String>) {
         let mut problems = Vec::new();
-        let cfg = match toml::from_str::<Config>(text) {
+        let mut cfg = match toml::from_str::<Config>(text) {
             Ok(c) => c,
             Err(e) => {
                 problems.push(format!(
@@ -197,6 +202,12 @@ impl Config {
                 Config::default()
             }
         };
+        // Brim 0.1 and 0.2 wrote their smaller default size into the file;
+        // nobody picked it, so it follows the default like a missing key would.
+        if (cfg.panel_width, cfg.panel_height) == (720.0, 280.0) {
+            let d = Config::default();
+            (cfg.panel_width, cfg.panel_height) = (d.panel_width, d.panel_height);
+        }
         let clean = cfg.clone().sanitized();
         if clean != cfg {
             problems.push("Some values in config.toml were out of range and were adjusted.".into());
@@ -220,7 +231,7 @@ hover_delay_ms = 90
 close_delay_ms = 380
 
 # Keyboard shortcut that opens the panel, like "Ctrl+Shift+Space", or "off".
-hotkey = "Win+Alt+B"
+hotkey = "Win+Alt+E"
 
 # The small pill at the top: "media" (while something plays), "always", or "off".
 island = "media"
@@ -243,7 +254,7 @@ release_gpu_after_sec = 6
 
 clock_24h = false
 
-# Page the panel opens on: "home", "media", "shelf", "sound", "system", "tools" or "settings".
+# Page the panel opens on: "home", "media", "time", "shelf", "sound", "system" or "settings".
 start_page = "home"
 
 # Optional web lookups. Both are off until you turn them on.
@@ -255,6 +266,10 @@ temperature_unit = "celsius"
 
 # Keep what's on the shelf when Brim restarts (only the paths and text are saved).
 shelf_keep = false
+
+# Let the pill open up for a moment when the volume or song changes, or when you
+# plug in, unplug or run low on battery.
+alerts = true
 "##;
 
 /// Set one `key = value` line in the config text, keeping every other line
@@ -398,8 +413,17 @@ mod tests {
         assert_eq!(cfg.panel_width, 560.0);
         assert_eq!(cfg.close_delay_ms, 100);
         assert_eq!(cfg.accent, "#8BD3C7");
-        assert_eq!(cfg.hotkey, "Win+Alt+B");
+        assert_eq!(cfg.hotkey, DEFAULT_HOTKEY);
         assert_eq!(problems.len(), 1);
+    }
+
+    #[test]
+    fn old_default_size_follows_the_new_default() {
+        let (cfg, problems) = Config::from_toml("panel_width = 720\npanel_height = 280");
+        assert_eq!((cfg.panel_width, cfg.panel_height), (900.0, 340.0));
+        assert!(problems.is_empty());
+        let (cfg, _) = Config::from_toml("panel_width = 720\npanel_height = 300");
+        assert_eq!((cfg.panel_width, cfg.panel_height), (720.0, 300.0));
     }
 
     #[test]

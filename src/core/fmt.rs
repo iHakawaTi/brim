@@ -61,7 +61,7 @@ pub fn percent(fraction: f32) -> String {
     format!("{:.0}%", (fraction.clamp(0.0, 1.0) * 100.0).round())
 }
 
-const DAYS: [&str; 7] = [
+pub const DAYS: [&str; 7] = [
     "Sunday",
     "Monday",
     "Tuesday",
@@ -84,6 +84,15 @@ const MONTHS: [&str; 12] = [
     "November",
     "December",
 ];
+
+/// "December 2026".
+pub fn month_year(year: i32, month: u32) -> String {
+    let mo = MONTHS
+        .get(month.saturating_sub(1) as usize)
+        .copied()
+        .unwrap_or("");
+    format!("{mo} {year}")
+}
 
 /// "Saturday, December 19". `weekday` 0 = Sunday, `month` 1..=12.
 pub fn date(weekday: u32, month: u32, day: u32) -> String {
@@ -173,6 +182,7 @@ mod tests {
     fn dates() {
         assert_eq!(date(6, 12, 19), "Saturday, December 19");
         assert_eq!(date(9, 13, 1), ",  1");
+        assert_eq!(month_year(2026, 12), "December 2026");
     }
 
     #[test]

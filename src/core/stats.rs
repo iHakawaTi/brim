@@ -13,6 +13,28 @@ pub fn cpu_busy(prev: (u64, u64, u64), now: (u64, u64, u64)) -> f32 {
     (1.0 - idle as f64 / total as f64).clamp(0.0, 1.0) as f32
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerNews {
+    PluggedIn,
+    Unplugged,
+    Low,
+}
+
+/// What's worth telling between two battery readings of (percent, plugged in).
+/// Low is said twice on the way down: at 20% and at 10%.
+pub fn power_news(prev: Option<(u8, bool)>, now: Option<(u8, bool)>) -> Option<PowerNews> {
+    let ((was, was_plugged), (is, plugged)) = (prev?, now?);
+    if plugged != was_plugged {
+        return Some(if plugged {
+            PowerNews::PluggedIn
+        } else {
+            PowerNews::Unplugged
+        });
+    }
+    let crossed = |mark: u8| was > mark && is <= mark;
+    (!plugged && (crossed(20) || crossed(10))).then_some(PowerNews::Low)
+}
+
 /// A fixed-size ring of samples for sparklines. No allocation after creation.
 #[derive(Debug, Clone)]
 pub struct History {
@@ -76,6 +98,20 @@ mod tests {
         assert!((v - 0.4).abs() < 1e-6, "{v}");
         // Counter going backwards never panics or goes negative.
         assert_eq!(cpu_busy((100, 100, 100), (0, 0, 0)), 0.0);
+    }
+
+    #[test]
+    fn power_news_is_rare() {
+        use PowerNews::*;
+        let n = |a, b| power_news(Some(a), Some(b));
+        assert_eq!(n((50, false), (50, true)), Some(PluggedIn));
+        assert_eq!(n((50, true), (50, false)), Some(Unplugged));
+        assert_eq!(n((21, false), (20, false)), Some(Low));
+        assert_eq!(n((20, false), (19, false)), None);
+        assert_eq!(n((11, false), (9, false)), Some(Low));
+        assert_eq!(n((19, true), (21, true)), None);
+        assert_eq!(power_news(None, Some((5, false))), None);
+        assert_eq!(power_news(Some((5, false)), None), None);
     }
 
     #[test]

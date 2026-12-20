@@ -1,14 +1,27 @@
 //! Thin wrappers over Windows: stats, volume, power actions, start with
 //! Windows, keep-awake, efficiency mode and fullscreen detection.
 
-use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{FILETIME, RECT};
+use windows::core::{implement, w, GUID, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, FILETIME, GENERIC_READ, GENERIC_WRITE, HWND, LPARAM, PROPERTYKEY, RECT, WPARAM,
+};
+use windows::Win32::Globalization::{
+    GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK, LOCALE_RETURN_NUMBER,
+};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
-use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
-use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::Media::Audio::Endpoints::{
+    IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
+};
+use windows::Win32::Media::Audio::{
+    eConsole, eRender, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient,
+    IMMNotificationClient_Impl, MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE,
+};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, GetDiskFreeSpaceExW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    OPEN_EXISTING,
+};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 use windows::Win32::System::Power::{
     GetSystemPowerStatus, SetSuspendState, SetThreadExecutionState, ES_CONTINUOUS,
@@ -20,16 +33,17 @@ use windows::Win32::System::Shutdown::{
     ExitWindowsEx, LockWorkStation, EWX_LOGOFF, SHUTDOWN_REASON,
 };
 use windows::Win32::System::SystemInformation::{
-    GetSystemTimeAsFileTime, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+    GetLocalTime, GetSystemTimeAsFileTime, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 use windows::Win32::System::Threading::*;
+use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, ShellExecuteW, QUNS_BUSY, QUNS_PRESENTATION_MODE,
     QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowRect,
-    SW_SHOWNORMAL,
+    PostMessageW, SW_SHOWNORMAL,
 };
 
 use crate::core::stats::{cpu_busy, History};
@@ -41,6 +55,51 @@ fn ft(f: FILETIME) -> u64 {
 /// Current time as FILETIME ticks (100 ns since 1601), the clock WinRT media timelines use.
 pub fn filetime_now() -> i64 {
     unsafe { ft(GetSystemTimeAsFileTime()) as i64 }
+}
+
+/// The wall clock.
+#[derive(Debug, Clone, Copy)]
+pub struct LocalTime {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    /// 0 = Sunday.
+    pub weekday: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+}
+
+pub fn local_time() -> LocalTime {
+    let t = unsafe { GetLocalTime() };
+    LocalTime {
+        year: t.wYear as i32,
+        month: t.wMonth as u32,
+        day: t.wDay as u32,
+        weekday: t.wDayOfWeek as u32,
+        hour: t.wHour as u32,
+        minute: t.wMinute as u32,
+        second: t.wSecond as u32,
+    }
+}
+
+/// The day weeks start on in the user's region, 0 = Sunday.
+pub fn first_day_of_week() -> u32 {
+    let mut n = 0u32;
+    let len = unsafe {
+        let buf = std::slice::from_raw_parts_mut(&mut n as *mut u32 as *mut u16, 2);
+        GetLocaleInfoEx(
+            PCWSTR::null(),
+            LOCALE_IFIRSTDAYOFWEEK | LOCALE_RETURN_NUMBER,
+            Some(buf),
+        )
+    };
+    // Windows counts from Monday.
+    if len == 0 {
+        0
+    } else {
+        (n + 1) % 7
+    }
 }
 
 pub struct Stats {
@@ -99,6 +158,12 @@ impl Stats {
                 self.disk_free = free;
                 self.disk_total = total;
             }
+        }
+        self.sample_battery();
+    }
+
+    pub fn sample_battery(&mut self) {
+        unsafe {
             let mut p = SYSTEM_POWER_STATUS::default();
             self.battery = if GetSystemPowerStatus(&mut p).is_ok()
                 && p.BatteryFlag != 128
@@ -116,24 +181,108 @@ impl Stats {
     }
 }
 
-/// The default speaker's volume. Looked up fresh each time the panel opens,
-/// because the default device can change (headphones plugged in).
+/// The speaker's volume or mute changed; wParam is 1 if Brim did it.
+pub const WM_APP_VOLUME: u32 = 0x8000 + 23;
+/// Windows switched to another speaker.
+pub const WM_APP_SPEAKER: u32 = 0x8000 + 24;
+
+/// Marks volume changes made by Brim, so they aren't announced as news.
+const OURS: GUID = GUID::from_u128(0x6c1d2f2e_7b0a_4d0c_9a55_b1a9e3d04c10);
+
+fn post(host: isize, msg: u32, wp: usize) {
+    unsafe {
+        let _ = PostMessageW(Some(HWND(host as *mut _)), msg, WPARAM(wp), LPARAM(0));
+    }
+}
+
+#[implement(IAudioEndpointVolumeCallback)]
+struct VolumeEvents(isize);
+
+impl IAudioEndpointVolumeCallback_Impl for VolumeEvents_Impl {
+    fn OnNotify(&self, data: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows::core::Result<()> {
+        // The struct is packed differently per channel count; only the fixed head is read.
+        let ours = !data.is_null() && unsafe { (*data).guidEventContext } == OURS;
+        post(self.0, WM_APP_VOLUME, ours as usize);
+        Ok(())
+    }
+}
+
+#[implement(IMMNotificationClient)]
+struct SpeakerEvents(isize);
+
+impl IMMNotificationClient_Impl for SpeakerEvents_Impl {
+    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn OnDefaultDeviceChanged(
+        &self,
+        flow: EDataFlow,
+        role: ERole,
+        _: &PCWSTR,
+    ) -> windows::core::Result<()> {
+        if flow == eRender && role == eConsole {
+            post(self.0, WM_APP_SPEAKER, 0);
+        }
+        Ok(())
+    }
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+
+/// The default speaker's volume. Changes arrive as messages, nothing is polled.
 pub struct Volume {
-    ep: Option<IAudioEndpointVolume>,
+    host: isize,
+    devices: Option<IMMDeviceEnumerator>,
+    ep: Option<(IAudioEndpointVolume, IAudioEndpointVolumeCallback)>,
 }
 
 impl Volume {
-    pub fn open() -> Volume {
-        let ep = unsafe {
-            CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
-                .and_then(|e| e.GetDefaultAudioEndpoint(eRender, eConsole))
-                .and_then(|d| d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None))
-                .ok()
+    pub fn open(host: HWND) -> Volume {
+        let host = host.0 as isize;
+        let devices: Option<IMMDeviceEnumerator> =
+            unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok();
+        if let Some(d) = &devices {
+            let client: IMMNotificationClient = SpeakerEvents(host).into();
+            // Registered for as long as Brim runs; Windows keeps the reference.
+            let _ = unsafe { d.RegisterEndpointNotificationCallback(&client) };
+            std::mem::forget(client);
+        }
+        let mut v = Volume {
+            host,
+            devices,
+            ep: None,
         };
-        Volume { ep }
+        v.follow_speaker();
+        v
     }
+
+    /// Switch to whatever the default speaker is now.
+    pub fn follow_speaker(&mut self) {
+        unsafe {
+            if let Some((ep, events)) = self.ep.take() {
+                let _ = ep.UnregisterControlChangeNotify(&events);
+            }
+            let Some(d) = &self.devices else { return };
+            let ep = d
+                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .and_then(|d| d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None));
+            if let Ok(ep) = ep {
+                let events: IAudioEndpointVolumeCallback = VolumeEvents(self.host).into();
+                let _ = ep.RegisterControlChangeNotify(&events);
+                self.ep = Some((ep, events));
+            }
+        }
+    }
+
     pub fn get(&self) -> Option<(f32, bool)> {
-        let ep = self.ep.as_ref()?;
+        let (ep, _) = self.ep.as_ref()?;
         unsafe {
             Some((
                 ep.GetMasterVolumeLevelScalar().ok()?,
@@ -142,22 +291,69 @@ impl Volume {
         }
     }
     pub fn set(&self, v: f32) {
-        if let Some(ep) = &self.ep {
+        if let Some((ep, _)) = &self.ep {
             unsafe {
-                let _ = ep.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), std::ptr::null());
+                let _ = ep.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), &OURS);
                 if v > 0.0 {
-                    let _ = ep.SetMute(false, std::ptr::null());
+                    let _ = ep.SetMute(false, &OURS);
                 }
             }
         }
     }
     pub fn toggle_mute(&self) {
-        if let (Some(ep), Some((_, muted))) = (&self.ep, self.get()) {
+        if let (Some((ep, _)), Some((_, muted))) = (&self.ep, self.get()) {
             unsafe {
-                let _ = ep.SetMute(!muted, std::ptr::null());
+                let _ = ep.SetMute(!muted, &OURS);
             }
         }
     }
+}
+
+/// Brightness of a laptop's own screen goes through the display driver's LCD
+/// device. Desktops and external screens don't have one.
+fn lcd(code: u32, input: &[u8], output: &mut [u8]) -> Option<u32> {
+    unsafe {
+        let h = CreateFileW(
+            w!("\\\\.\\LCD"),
+            (GENERIC_READ | GENERIC_WRITE).0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        )
+        .ok()?;
+        let mut n = 0u32;
+        let ok = DeviceIoControl(
+            h,
+            code,
+            (!input.is_empty()).then_some(input.as_ptr() as *const _),
+            input.len() as u32,
+            (!output.is_empty()).then_some(output.as_mut_ptr() as *mut _),
+            output.len() as u32,
+            Some(&mut n),
+            None,
+        );
+        let _ = CloseHandle(h);
+        ok.ok().map(|_| n)
+    }
+}
+
+const IOCTL_QUERY_BRIGHTNESS: u32 = 0x0023_0498;
+const IOCTL_SET_BRIGHTNESS: u32 = 0x0023_049C;
+
+/// 0..1, or None without a built-in screen. `plugged_in` picks which of the
+/// two levels Windows keeps is the one in use.
+pub fn brightness(plugged_in: bool) -> Option<f32> {
+    let mut b = [0u8; 3]; // which are valid, level on mains, level on battery
+    let n = lcd(IOCTL_QUERY_BRIGHTNESS, &[], &mut b)?;
+    (n == 3).then(|| (b[if plugged_in { 1 } else { 2 }] as f32 / 100.0).min(1.0))
+}
+
+pub fn set_brightness(v: f32) {
+    let level = (v.clamp(0.0, 1.0) * 100.0).round() as u8;
+    const BOTH: u8 = 3;
+    let _ = lcd(IOCTL_SET_BRIGHTNESS, &[BOTH, level, level], &mut []);
 }
 
 pub fn lock() {

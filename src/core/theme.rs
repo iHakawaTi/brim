@@ -232,11 +232,11 @@ pub fn worst_backdrop(p: &Palette) -> Rgba {
 }
 
 impl Palette {
-    /// `accent` is the user's accent (used by Album and Ink); `album` is the
-    /// average color of the current cover, if any.
-    pub fn build(look: Look, accent: Rgba, album: Option<Rgba>) -> Palette {
+    /// `accent` is the user's accent (used by Album); `album` is the average
+    /// and the most vivid color of the current cover, if any.
+    pub fn build(look: Look, accent: Rgba, album: Option<(Rgba, Rgba)>) -> Palette {
         let mut b = base(look, accent);
-        if let (Look::Album, Some(c)) = (look, album) {
+        if let (Look::Album, Some((c, vivid))) = (look, album) {
             // Keep the tint subtle, and back it off for bright covers so text
             // stays crisp even on the lightest card.
             let ink = b.bg;
@@ -249,10 +249,10 @@ impl Palette {
                 t -= 0.02;
             }
             b.bg2 = b.bg;
-            if saturation(c) > 0.25 {
-                // Follow the cover, but muted: a quarter of the way to grey.
+            if saturation(vivid) > 0.25 {
+                // Follow the cover, a touch softer than it is.
                 let grey = Rgba::rgb(160, 160, 160);
-                b.accent = brighten_for(c.with_alpha(1.0).mix(grey, 0.25), b.bg);
+                b.accent = brighten_for(vivid.with_alpha(1.0).mix(grey, 0.10), b.bg);
             }
         }
         let toward = if b.light {
@@ -334,6 +334,55 @@ impl Palette {
     }
 }
 
+/// The color that stands out on an 8x8 BGRA cover: what you'd name it by.
+pub fn vivid(px: &[u8; 256]) -> Rgba {
+    let mut best = (-1.0, Rgba::rgb(128, 128, 128));
+    for p in px.as_chunks::<4>().0 {
+        let c = Rgba::rgb(p[2], p[1], p[0]);
+        let score = saturation(c) * c.r.max(c.g).max(c.b);
+        if score > best.0 {
+            best = (score, c);
+        }
+    }
+    best.1
+}
+
+/// The cover as light on the panel: 8x8 soft colors from an 8x8 BGRA cover.
+/// Color varies only from left to right, so no shapes from the cover show,
+/// and it falls off from the top edge to the theme's own background.
+/// Every pixel is dimmed until `text` stays readable on it, so a bright cover
+/// can never wash out the words. Drawn scaled up, it reads as a smooth glow.
+pub fn cover_light(px: &[u8; 256], bg: Rgba, bg2: Rgba, text: Rgba) -> [u8; 256] {
+    let px = px.as_chunks::<4>().0;
+    let column = |x: usize| {
+        let near = x.saturating_sub(1)..=(x + 1).min(7);
+        let (mut sum, mut n) = ([0u32; 3], 0);
+        for p in near.flat_map(|x| (0..8).map(move |y| px[y * 8 + x])) {
+            for (s, v) in sum.iter_mut().zip(p) {
+                *s += v as u32;
+            }
+            n += 1;
+        }
+        Rgba::rgb((sum[2] / n) as u8, (sum[1] / n) as u8, (sum[0] / n) as u8)
+    };
+    let columns: [Rgba; 8] = std::array::from_fn(column);
+    let mut out = [255u8; 256];
+    for i in 0..64 {
+        let row = (i / 8) as f32 / 7.0;
+        let ink = bg.with_alpha(1.0).mix(bg2.with_alpha(1.0), row);
+        let c = columns[i % 8];
+        let mut t = 0.55 * (1.0 - row) + 0.10;
+        let mut lit = ink.mix(c, t);
+        while t > 0.0 && contrast(text, lit.mix(Rgba::rgb(255, 255, 255), 0.10)) < 7.0 {
+            t -= 0.03;
+            lit = ink.mix(c, t);
+        }
+        let b = |v: f32| (v * 255.0).round() as u8;
+        out[i * 4..i * 4 + 3].copy_from_slice(&[b(lit.b), b(lit.g), b(lit.r)]);
+    }
+    out
+}
+
 fn saturation(c: Rgba) -> f32 {
     let max = c.r.max(c.g).max(c.b);
     let min = c.r.min(c.g).min(c.b);
@@ -375,8 +424,8 @@ mod tests {
         for look in Look::ALL {
             for album in [
                 None,
-                Some(Rgba::rgb(250, 240, 20)),
-                Some(Rgba::rgb(10, 10, 120)),
+                Some((Rgba::rgb(250, 240, 20), Rgba::rgb(255, 250, 0))),
+                Some((Rgba::rgb(10, 10, 120), Rgba::rgb(0, 0, 255))),
             ] {
                 let p = Palette::build(look, accent, album);
                 // Glass is judged over the worst desktop it could sit on.
@@ -408,14 +457,39 @@ mod tests {
 
     #[test]
     fn album_accent_follows_colorful_covers_only() {
+        let both = |r, g, b| Some((Rgba::rgb(r, g, b), Rgba::rgb(r, g, b)));
         let accent = parse_hex("#8BD3C7").unwrap();
-        let grey = Palette::build(Look::Album, accent, Some(Rgba::rgb(120, 120, 120)));
+        let grey = Palette::build(Look::Album, accent, both(120, 120, 120));
         assert_eq!(grey.accent, accent);
-        let red = Palette::build(Look::Album, accent, Some(Rgba::rgb(200, 30, 40)));
+        let red = Palette::build(Look::Album, accent, both(200, 30, 40));
         assert_ne!(red.accent, accent);
         assert!(contrast(red.accent, red.bg) >= 4.5);
-        let dark = Palette::build(Look::Graphite, accent, Some(Rgba::rgb(200, 30, 40)));
+        let dark = Palette::build(Look::Graphite, accent, both(200, 30, 40));
         assert_ne!(dark.accent, red.accent, "only Album follows the cover");
+    }
+
+    #[test]
+    fn vivid_finds_the_color_among_greys() {
+        let mut px = [90u8; 256];
+        px[40..44].copy_from_slice(&[30, 60, 220, 255]); // one orange-red pixel, BGRA
+        assert_eq!(vivid(&px), Rgba::rgb(220, 60, 30));
+    }
+
+    #[test]
+    fn cover_light_never_hurts_reading() {
+        let p = Palette::build(Look::Album, parse_hex("#8BD3C7").unwrap(), None);
+        for c in [[255u8; 3], [0, 240, 255], [40, 20, 200], [0, 0, 0]] {
+            let mut px = [255u8; 256];
+            for q in px.as_chunks_mut::<4>().0 {
+                q[..3].copy_from_slice(&c);
+            }
+            let lit = cover_light(&px, p.bg, p.bg2, p.text);
+            for q in lit.as_chunks::<4>().0 {
+                let l = Rgba::rgb(q[2], q[1], q[0]);
+                assert!(contrast(p.text, l) >= 7.0 && q[3] == 255);
+                assert!(contrast(p.dim, l) >= 3.0, "{c:?} {}", contrast(p.dim, l));
+            }
+        }
     }
 
     #[test]

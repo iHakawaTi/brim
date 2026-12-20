@@ -1,4 +1,4 @@
-//! The countdown timer on the Tools page and in the pill.
+//! The countdown timer on the Time page and in the pill.
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Countdown {
@@ -6,10 +6,11 @@ pub struct Countdown {
     ends_at: Option<u64>,
     /// Remaining time while paused.
     paused_left: Option<u64>,
+    /// Everything added so far, for showing how much is left.
+    total: u64,
 }
 
 impl Countdown {
-    #[allow(dead_code)]
     pub fn is_running(&self) -> bool {
         self.ends_at.is_some()
     }
@@ -20,6 +21,7 @@ impl Countdown {
     /// Add minutes. Starts the timer if it was idle.
     pub fn add_minutes(&mut self, now_ms: u64, minutes: u64) {
         let add = minutes * 60_000;
+        self.total += add;
         match (self.ends_at, self.paused_left) {
             (Some(end), _) => self.ends_at = Some(end.max(now_ms) + add),
             (None, Some(left)) => self.paused_left = Some(left + add),
@@ -56,6 +58,14 @@ impl Countdown {
     /// Whole seconds left, rounded up so "0:00" only shows when it's done.
     pub fn remaining_secs(&self, now_ms: u64) -> u64 {
         self.remaining_ms(now_ms).div_ceil(1000)
+    }
+
+    /// What's left as a fraction of everything added, 1.0 down to 0.0.
+    pub fn fraction_left(&self, now_ms: u64) -> f32 {
+        if self.total == 0 {
+            return 0.0;
+        }
+        (self.remaining_ms(now_ms) as f64 / self.total as f64).min(1.0) as f32
     }
 
     /// True once, the moment a running timer reaches zero; resets it.
@@ -95,6 +105,19 @@ mod tests {
         t.add_minutes(0, 5);
         t.add_minutes(60_000, 5);
         assert_eq!(t.remaining_secs(60_000), 540);
+    }
+
+    #[test]
+    fn fraction_counts_down_from_the_total() {
+        let mut t = Countdown::default();
+        assert_eq!(t.fraction_left(0), 0.0);
+        t.add_minutes(0, 5);
+        assert_eq!(t.fraction_left(0), 1.0);
+        assert_eq!(t.fraction_left(150_000), 0.5);
+        t.add_minutes(150_000, 5); // 7:30 left of 10:00
+        assert_eq!(t.fraction_left(150_000), 0.75);
+        t.clear();
+        assert_eq!(t.fraction_left(0), 0.0);
     }
 
     #[test]
