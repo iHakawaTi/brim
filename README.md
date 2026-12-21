@@ -1,72 +1,108 @@
-<p align="center"><img src="res/brim.png" width="96" alt="Brim icon"></p>
+<p align="center"><img src="res/brim.png" width="88" alt="Brim icon"></p>
 
-# Brim
+<h1 align="center">Brim</h1>
 
-A light, native edge dashboard for Windows 10 and 11, written in Rust.
+<p align="center">A light, native edge dashboard for Windows 10 and 11, written in Rust.</p>
 
-Rest the mouse at the top middle of your screen, or press **Win+Alt+E** (E for edge), and a panel pours out of the edge with what's playing, quick toggles, a calendar and timer, system stats and a few everyday tools. Move away and it tucks back in, hands its graphics memory back to Windows and goes quiet.
+<p align="center">
+  <a href="https://github.com/iHakawaTi/brim/releases/latest"><b>Download Brim.exe</b></a>
+  &nbsp;·&nbsp; <a href="#features">Features</a>
+  &nbsp;·&nbsp; <a href="#how-it-stays-light">How it stays light</a>
+  &nbsp;·&nbsp; <a href="#settings">Settings</a>
+</p>
 
-One small `.exe`. No installer, no runtime, no web view, and no network access unless you turn on lyrics or weather.
+<p align="center">
+  <img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue">
+  <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4">
+  <img alt="Written in Rust" src="https://img.shields.io/badge/Rust-native-B7410E">
+  <a href="https://github.com/iHakawaTi/brim/actions"><img alt="Build" src="https://github.com/iHakawaTi/brim/actions/workflows/build.yml/badge.svg"></a>
+</p>
 
-## Credit
+<p align="center"><img src="docs/images/home.png" alt="Brim's Home page: the time, a song playing with its cover, quick toggles, volume, brightness and system readouts"></p>
 
-Brim is a ground-up Rust rewrite inspired by [Astraeus](https://github.com/Icetist/Astraeus) by **Icetist**, which is released under the GNU GPL v3. Brim has its own name, look and code, and is released under the same license (see [LICENSE](LICENSE)).
+Rest the mouse at the top middle of your screen, or press **Win+Alt+E**, and a panel pours out of the edge: what's playing, quick toggles, a calendar and timer, system stats and a few everyday tools. Move away and it tucks back in, hands its graphics memory back to Windows and goes quiet.
+
+One small `.exe` of under 1 MB. No installer, no runtime, no web view, and no network access unless you turn on lyrics or weather.
+
+## Get it
+
+1. Download `Brim.exe` from the [latest release](https://github.com/iHakawaTi/brim/releases/latest). A `.sha256` file sits next to it if you want to check the download.
+2. Put it anywhere and run it. The first time, the panel opens to say hello.
+3. To have it start with Windows, switch on **Start with Windows** in Settings.
+
+Windows SmartScreen may warn about an unsigned app the first time; choose **More info**, then **Run anyway**. To quit, right-click the tray icon and choose **Exit**.
+
+## The rim
+
+<p align="center"><img src="docs/images/pill-states.png" width="600" alt="The pill showing a new song, resting with the song's progress along its rim, and showing the volume"></p>
+
+A lit line runs along the bottom lip of the pill and the panel. It fills as the song plays, or empties as your timer runs down, so one glance at the edge tells you where you are.
+
+The pill itself slides out of the edge while something plays (or always, or never). For a moment it opens up to show news: a new song with its cover, the volume as it changes, plugging in or unplugging, a low battery at 20% and 10%, or a finished timer. Scroll over it to change the volume; hover it to open the panel.
 
 ## Features
 
-- **The rim.** A lit line runs along the bottom lip of the pill and the panel. It fills as the song plays, or empties as your timer runs down, so one glance at the edge is enough.
-- **The pill.** A small tab at the top of the screen while music plays (or always, or never). It slides out of the edge, and hovering grows it into the full panel. Scroll over it to change the volume.
-- **News in the pill.** For a moment it opens up to show a new song with its cover, the volume as it changes, plugging in or unplugging, a low battery (at 20% and 10%), or that the timer is done. One switch turns this off.
-- **Home.** The time, date and weather; what's playing, with its cover; labelled toggles for Wi-Fi, Bluetooth, keep-awake and the timer; volume and, on laptops, screen brightness; processor, memory and battery. With nothing playing, the clock takes the space instead of an empty player.
-- **Media.** A large cover that crossfades between songs, title, artist, album, a seek bar, play/pause, previous, next and volume. Works with anything that uses Windows' media controls: Spotify, browsers, Media Player, VLC and more.
-- **Synced lyrics (optional).** Turn on Synced lyrics in Settings and the Media page shows time-synced lyrics for the song you're playing, fetched from lrclib.net. Clicking a line jumps there. Lyrics are cached for the last 300 songs, so a replay needs no network. Brim bundles no lyrics.
-- **Time.** A month calendar that starts weeks on the day your region does, and a timer with one-click lengths, pause and a ring that empties.
-- **Shelf.** Drag files or text onto the top of the screen (or the open panel) and the panel opens on the Shelf to keep them, up to ten, newest first. Click a card to copy it (files paste as files), or drag it back out to drop it anywhere. Only paths are kept, and nothing is saved to disk unless you turn on Keep the shelf after restart.
-- **Sound.** Speaker volume plus volume and mute for each app making sound.
-- **System.** The processor's last minute as a chart, memory, free space on C:, battery and uptime. Below: lock, sleep and screenshot, then sign out, restart and shut down, which need a press-and-hold.
-- **Weather (optional).** Type a city in Settings and Home shows the temperature, sky and today's high and low from open-meteo.com. Celsius or Fahrenheit.
-- **Settings.** Themes, the pill, which screen it opens on and the common switches, all inside the panel. Changes are written to `config.toml` with its comments kept.
-- **Themes.** Album is lit by the cover of what's playing: its colors fall in from the top edge and its most vivid one becomes the accent, dimmed as far as the text needs to stay readable. Twelve more keep still: Graphite, Midnight, Obsidian (true black), Emerald, Plum, Rosewood, Slate, Aurora, Smoke and Frost (see-through glass), Porcelain and Sand (light). Names from earlier versions still work in the config.
-- **Keyboard.** Win+Alt+E opens it; arrows or 1 to 7 switch pages, Tab moves through the buttons, Enter presses (hold it for the power buttons), arrows move a focused slider, Space plays or pauses, Esc closes.
-- **Hover tips.** Rest the mouse on any button for a moment and a short tip says what it does.
-- **Multi-monitor.** Opens on the screen the mouse is on, at that screen's scale.
-- **Tray icon** with Settings, Start with Windows, Open log and Exit.
-- **Hides during fullscreen** games, videos and presentations.
+<table>
+  <tr>
+    <td><img src="docs/images/media.png" alt="Media page"></td>
+    <td><img src="docs/images/time.png" alt="Time page with a calendar and a running timer"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/system.png" alt="System page"></td>
+    <td><img src="docs/images/settings.png" alt="Settings page"></td>
+  </tr>
+</table>
 
-## Animation
+- **Home.** The time, date and weather; what's playing with its cover; labelled toggles for Wi-Fi, Bluetooth, keep-awake and the timer; volume and, on laptops, screen brightness; processor, memory and battery. With nothing playing, the clock takes the space instead of an empty player.
+- **Media.** A large cover that crossfades between songs, title, artist and album, a seek bar, play/pause, previous, next and volume. Works with anything that uses Windows' media controls: Spotify, browsers, Media Player, VLC and more.
+- **Synced lyrics** (optional). Time-synced lyrics for the song you're playing, from lrclib.net. Click a line to jump there. Cached for the last 300 songs. Brim bundles no lyrics.
+- **Time.** A month calendar whose weeks start on the day your region uses, and a timer with one-click lengths, pause and a ring that empties.
+- **Shelf.** Drag files or text onto the top of the screen and the panel opens to keep them, up to ten. Click one to copy it (files paste as files) or drag it back out to drop it anywhere.
+- **Sound.** Speaker volume, plus volume and mute for each app that's making sound.
+- **System.** The processor's last minute as a chart, memory, free space on C:, battery and uptime. Lock, sleep and screenshot, then sign out, restart and shut down, which need a press-and-hold so they can't happen by accident.
+- **Weather** (optional). Type a city and Home shows the temperature, sky and today's high and low from open-meteo.com.
+- **Settings in the panel.** Themes, the pill, which screen it opens on and the common switches. Changes are written to `config.toml` with its comments kept; everything else lives in that file.
+- **Keyboard.** Win+Alt+E opens it. Arrows or 1 to 7 switch pages, Tab moves through the buttons with a visible focus ring, Enter presses (hold it for the power buttons), arrows move a focused slider, Space plays or pauses, Esc closes.
+- **Hover tips** on every button, **multi-monitor** support at each screen's scale, a **tray icon**, and it **stays out of the way** of fullscreen games, videos and slideshows.
 
-Every motion runs on springs or short fades that are stepped by elapsed time, so they look the same at 60, 144 or 30 frames a second, and stop exactly when they settle:
+### Themes
 
-- The pill slides out of the edge, stretches for news and grows into the panel. You can reverse any of it midway and it carries on from where it is.
-- Pages glide a few pixels in from the side they come from, and the marker in the rail slides along. Pages turned from the keyboard change at once.
-- Buttons answer a press immediately and let go softly; highlights ease in and out.
-- The volume bar glides to its new level; covers and their light crossfade; lyrics scroll line to line.
-- Digits all have the same width, so clocks and percentages don't jiggle.
-- Reduce motion in Settings turns all of it off.
+<table>
+  <tr>
+    <td><img src="docs/images/porcelain.png" alt="Porcelain theme"></td>
+    <td><img src="docs/images/midnight.png" alt="Midnight theme"></td>
+  </tr>
+</table>
 
-Frames are only drawn while one of these is moving. The lyrics view doesn't redraw every frame either: Brim sets a timer for the exact moment the next line starts.
+**Album**, the default, is lit by the cover of what's playing: its colors fall in from the top edge and its most vivid one becomes the accent, dimmed as far as the text needs to stay easy to read. Twelve more keep still: Graphite, Midnight, Obsidian (true black, for OLED), Emerald, Plum, Rosewood, Slate, Aurora, Smoke and Frost (see-through glass), Porcelain and Sand (light). Every theme's text contrast is checked by the tests.
+
+## Motion
+
+Everything moves on springs that are stepped by elapsed time, so it looks the same at 60, 120 or 30 frames a second and stops exactly when it settles. You can reverse any motion midway and it carries on from where it is.
+
+- The pill slides out of the edge, stretches for news and grows into the panel.
+- Pages glide a few pixels in from the side they come from, and the marker in the rail follows. Pages turned from the keyboard change at once.
+- Buttons answer a press immediately and let go softly. The volume bar glides to its new level; covers and their light crossfade; lyrics scroll line to line.
+- Digits all have the same width, so clocks and percentages never jiggle.
+- **Reduce motion** in Settings turns all of it off.
 
 ## How it stays light
 
-- Nothing is drawn unless something moves. When the panel is still, the app sleeps in Windows' message queue and uses no CPU.
-- Animation frames are paced to the display (DwmFlush), and springs settle exactly, so the frame loop stops the moment motion ends.
-- The Direct3D/Direct2D device is dropped a few seconds after the panel closes, and the driver is asked to trim its memory.
-- While closed, Brim asks Windows for efficiency mode (EcoQoS) and trims its working set.
+Measured on a 16-core laptop (memory is the working set, as Task Manager's Details tab shows it):
+
+| State | CPU | Memory |
+| --- | --- | --- |
+| Hidden | 0% | about 6 MB |
+| Pill always on, with the clock | about 0.2% of one core | about 19 MB |
+| Panel open and still | about 0.5% of one core | about 42 MB, handed back a few seconds after it closes |
+
+- Nothing is drawn unless something changes. When nothing moves, Brim sleeps in Windows' message queue.
 - The pill wakes only when it would look different: every few pixels of a song's progress, every second of a running timer, or once a minute for the clock.
-- Stats are sampled once a second only while the panel is open; the mixer is read only while the Sound page shows. Volume, media, radio, power and config changes arrive as events, not polling.
-- The cover's light is 64 colored pixels stretched by the GPU, not a live blur.
-- Lyrics and weather use WinHTTP from Windows itself (no TLS library in the exe), on their own thread, with short timeouts. Weather refreshes at most every 30 minutes, and only when the panel opens.
-- Media and radio calls run on their own thread, so a slow app never stutters the UI.
-- Cover art is decoded at 320px at most, whatever size the app hands over.
+- Volume, speakers, media, Wi-Fi and Bluetooth, power and config changes arrive as events; nothing is polled. Stats are read once a second only while the panel is open, and the mixer only while its page shows.
+- Animation frames are paced to the display. The Direct3D/Direct2D device is dropped a few seconds after the panel closes, and while closed Brim asks Windows for efficiency mode and trims its memory.
+- Lyrics and weather use WinHTTP from Windows itself (no TLS library in the exe) on their own thread with short timeouts. Media and radio calls run on their own thread too, so a slow app never stutters the UI.
+- The cover's light is 64 colored pixels stretched by the GPU, not a live blur. Cover art is decoded at 320 px at most.
 - Release builds use LTO, a single codegen unit, `panic = abort` and are stripped.
-
-## Compared with Astraeus
-
-Kept and rebuilt: the edge panel with hover and shortcut, the pill, media controls and cover art, album colors, synced lyrics, weather, a volume mixer, the shelf, Wi-Fi and Bluetooth toggles, volume and mute, a calendar, brightness, system stats, power tools with hold-to-confirm, keep-awake, timer, fullscreen hiding, tray menu, start with Windows, in-panel settings, live-reloading config.
-
-Left out on purpose: stock, sports, crypto and account widgets (they need keys and network calls), the auto-updater, and themes copied from other apps. Brim's themes and animations are its own.
-
-Not here, and why: clipboard history (Windows has Win+V, and Brim would have to read everything you copy) and other apps' notifications (Windows only hands those to packaged apps).
 
 ## Settings
 
@@ -93,11 +129,18 @@ Brim writes `%APPDATA%\Brim\config.toml` the first time it runs, with a comment 
 
 ## Building
 
+Install [Rust](https://rustup.rs) with the MSVC toolchain, then:
+
 ```
 cargo build --release
 ```
 
-The executable is `target\release\brim.exe`. `cargo test` runs the unit tests for the platform-independent core (animation, layout, themes, config, hotkeys, calendar, timer, formatting, the lyrics format and the weather and lyrics replies (with made-up sample data)) on any OS. GitHub Actions builds, lints and tests on Windows for every push and attaches `Brim.exe` to tagged releases.
+The executable is `target\release\brim.exe`. `cargo test` runs the unit tests for the platform-independent core (animation, layout, themes and their contrast, config, hotkeys, calendar, timer, formatting, lyrics and the weather and lyrics replies, with made-up sample data) on any OS. GitHub Actions builds, lints and tests every push on Windows and attaches `Brim.exe` to tagged releases.
+
+```
+src/core/   plain Rust with unit tests: springs, layout, themes, config, calendar, timer...
+src/win/    the Windows layer: windows and input, Direct2D drawing, pages, media, audio, shelf
+```
 
 ## Privacy
 
@@ -110,6 +153,12 @@ Out of the box Brim makes no network requests. Two optional features do, each st
 
 Everything else stays on your PC: settings, the log and the lyrics cache live in `%APPDATA%\Brim`; start with Windows uses the usual `HKCU\...\Run` entry.
 
+## Credit
+
+Brim is a ground-up Rust rewrite inspired by [Astraeus](https://github.com/Icetist/Astraeus) by **Icetist**, which is released under the GNU GPL v3. Brim has its own name, look and code, and is released under the same license.
+
+Left out on purpose: stock, sports, crypto and account widgets (they need keys and network calls), an auto-updater, clipboard history (Windows has Win+V, and Brim would have to read everything you copy) and other apps' notifications (Windows only gives those to packaged apps).
+
 ## License
 
-GPL-3.0-or-later. Brim is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+GPL-3.0-or-later. Brim is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [LICENSE](LICENSE).

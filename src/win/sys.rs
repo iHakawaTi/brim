@@ -42,8 +42,8 @@ use windows::Win32::UI::Shell::{
     QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowRect,
-    PostMessageW, SW_SHOWNORMAL,
+    GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowLongW,
+    GetWindowRect, PostMessageW, GWL_STYLE, SW_SHOWNORMAL, WS_CAPTION,
 };
 
 use crate::core::stats::{cpu_busy, History};
@@ -454,6 +454,12 @@ pub fn fullscreen_app_active() -> bool {
         let n = GetClassNameW(fg, &mut class) as usize;
         let class = String::from_utf16_lossy(&class[..n]);
         if class == "WorkerW" || class == "Progman" || class == "Shell_TrayWnd" {
+            return false;
+        }
+        // A maximized window also covers the screen (and a bit more), but it
+        // keeps its title bar; games, videos and slideshows drop it.
+        let style = GetWindowLongW(fg, GWL_STYLE) as u32;
+        if style & WS_CAPTION.0 == WS_CAPTION.0 {
             return false;
         }
         let mut r = RECT::default();
